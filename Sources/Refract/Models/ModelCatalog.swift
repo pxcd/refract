@@ -104,6 +104,21 @@ enum RefractCatalog {
             .init("transformer/3.safetensors", 297640240, "cd98c64268be2795f6f4300d822f0eafaa216bb2c5f2e3b953446339158be1d5"),
             .init("vae/0.safetensors", 164654153, "299fede20c105142b3ee99467983d2aa3249222e37237398f7873c10ebc237d9")
         ]),
+        .init(id: "flux2-klein-9b-q4", name: "FLUX.2 Klein 9B", kind: .generation, variant: "flux2-klein-9b", precision: "MLX Q4", license: "FLUX Non-Commercial License", detail: "Local text-to-image generation and instruction-based image repair.", repository: "mlx-community/flux2-klein-9b-4bit", revision: "f0c62655b9da432932ba24d4bfce8a96800cf0bd", files: [
+            .init("README.md", 607, "41446de4eca09cdd680c87258b2c1cf97daf6459"),
+            .init("text_encoder/0.safetensors", 2138739359, "2050f247d1168d697f2a21f14cd326ba00edcd98aa6a20e5de696c0b0034aa88"),
+            .init("text_encoder/1.safetensors", 2119029370, "4f800449ddcfd11ee8d436664e7ae17aef5935860192cd6ba005bdd9f05aa478"),
+            .init("text_encoder/model.safetensors.index.json", 51369, "383d79449983e0cfed3a6878dcfcc0bb48cb803f"),
+            .init("tokenizer/chat_template.jinja", 4168, "01be9b307daa2d425f7c168c9fb145a286e0afb4"),
+            .init("tokenizer/tokenizer.json", 11422650, "be75606093db2094d7cd20f3c2f385c212750648bd6ea4fb2bf507a6a4c55506"),
+            .init("tokenizer/tokenizer_config.json", 703, "3ee05b3fdc8db76babb37dbc3730682c4b080b87"),
+            .init("transformer/0.safetensors", 2143173629, "9907eded27da95dacc904879e438e0fed75e897dfce758714ff1efd9a2446eb3"),
+            .init("transformer/1.safetensors", 2085643481, "f00716ba6eb8d1f8a285ad4020e3be44f837ffae27052b2b47a3e0526895e196"),
+            .init("transformer/2.safetensors", 877964238, "46f4d6eced84fba5841cfae7d1b68e0731d3ce58d0665076da5c924b0ec8eb2e"),
+            .init("transformer/model.safetensors.index.json", 37361, "0397e22aeeaaa99b0e5364d6248eb1c4bc07230d"),
+            .init("vae/0.safetensors", 165107943, "efd1802b013d6b17f30946574b1d23c89b8c8e8181876220c00089efac6a0a2c"),
+            .init("vae/model.safetensors.index.json", 17584, "034182fb9bdf2c7da9c7fe8798d1a99bb4eb3884")
+        ]),
         .init(id: "qwen-image-2512-q4", name: "Qwen Image 2512", kind: .generation, variant: "qwen-image-2512", precision: "MLX Q4", license: "Apache-2.0", detail: "Qwen’s text-to-image model for detailed scenes and typography.", repository: "AbstractFramework/qwen-image-2512-4bit", revision: "423f1f5bf708c6e11eb78881ef9738422cea0814", files: [
             .init("LICENSE.md", 11358, "d645695673349e3947e8e5ae42332d0ac3164cd7"),
             .init("README.md", 2218, "a58fbb535f175749d3670b4b0ad19f424cee7bcf"),
@@ -137,6 +152,11 @@ enum RefractCatalog {
             .init("transformer/model.safetensors.index.json", 61606, "1d4fb1035cdfff0f744824be23184d3daff887c1"),
             .init("vae/0.safetensors", 164654111, "4adc5a44795e6573a04373b5f4dd81baba0916886db9902e097af8919d03b179"),
             .init("vae/model.safetensors.index.json", 17378, "293dafb9dfea5cb1ef8394bd2175b6cd536cea20")
+        ]),
+        .init(id: "diffbir-v2.1", name: "DiffBIR 2.1", kind: .enhancement, variant: "diffbir-v2.1", precision: "PyTorch MPS", license: "DiffBIR / Stable Diffusion 2.1", detail: "Two-stage photo restoration with SwinIR and diffusion.", repository: "lxq007/DiffBIR-v2", revision: "fd6263503564bfbfa156665a90832e1b729434f4", files: [
+            .init("DiffBIR_v2.1.pt", 1452744042, "49477de737be9028ac2d9352cf45633324a0090afde57a7aa358321dd6a1de53"),
+            .init("realesrgan_s4_swinir_100k.pth", 90208287, "577b8f84815d324e5ee17ef3c85d8bc9b7ebd05b20a6d61a5452b66e7e24dcaf"),
+            .init("sd2.1-base-zsnr-laionaes5.ckpt", 5160249169, "30bdda1968c2dae28ff23b2b44b0f2a87058d76eea5fc4eadfa3448e40e85cf9")
         ]),
         .init(id: "seedvr2-3b-q8", name: "SeedVR2 3B", kind: .enhancement, variant: "seedvr2-3b", precision: "MLX Q8 / BF16", license: "Apache-2.0", detail: "General-purpose photographic restoration and upscaling. Start here for smaller memory use.", repository: "AbstractFramework/seedvr2-3b-8bit", revision: "6e6b162d1e96c873ad93645508bbc4636814c0c7", files: [
             .init("transformer/0.safetensors", 2142146507, "a68bb0bf17470d417678b16dd51ec8a6410b7c533886aefeda47aedfe0235145"),

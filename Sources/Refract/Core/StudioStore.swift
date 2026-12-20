@@ -26,12 +26,17 @@ final class StudioStore: ObservableObject {
     @Published private(set) var jobs: [StudioJob] = []
     @Published var notice: String?
     @Published var selectedResult: StudioResult?
+    @Published private(set) var workflows: [PipelineWorkflow] = []
 
     let models: ModelStore
     private let worker: InferenceClient
+    private let resolveModel: (StudioModel) async throws -> StudioModel
+    private let snapshotModel: (StudioModel, URL) async throws -> URL
     private let defaults: UserDefaults
     private let stateURL: URL
+    private let workflowsURL: URL
     private var queueReadError: String?
+    private var workflowsReadError: String?
     private var underCriticalPressure = false
     private struct VerifiedRoute {
         let directory: URL
@@ -44,11 +49,16 @@ final class StudioStore: ObservableObject {
     private var pressure: DispatchSourceMemoryPressure?
     private var modelObservation: AnyCancellable?
 
-    init(models: ModelStore, worker: InferenceClient, directory: URL, defaults: UserDefaults = .standard) {
+    init(models: ModelStore, worker: InferenceClient, directory: URL, defaults: UserDefaults = .standard,
+         resolveModel: ((StudioModel) async throws -> StudioModel)? = nil,
+         snapshotModel: ((StudioModel, URL) async throws -> URL)? = nil) {
         self.models = models
         self.worker = worker
+        self.resolveModel = resolveModel ?? { try await models.resolve($0) }
+        self.snapshotModel = snapshotModel ?? { try await ModelInspector.shared.inferenceSnapshot(of: $0, in: $1) }
         self.defaults = defaults
         stateURL = directory.appendingPathComponent("jobs.json")
+        workflowsURL = directory.appendingPathComponent("workflows.json")
         activeGenerationID = defaults.string(forKey: "generationModel") ?? ""
         activeEnhancementID = defaults.string(forKey: "enhancementModel") ?? ""
         outputDirectory = defaults.url(forKey: "outputFolder") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Refract")
@@ -71,6 +81,14 @@ final class StudioStore: ObservableObject {
             notice = queueReadError
         }
         restoreSamplingPreset()
+        if FileManager.default.fileExists(atPath: workflowsURL.path) {
+            do {
+                workflows = try JSONDecoder().decode([PipelineWorkflow].self, from: Data(contentsOf: workflowsURL))
+            } catch {
+                workflowsReadError = "Could not read " + workflowsURL.path + ". The existing workflows are preserved. " + error.localizedDescription
+                notice = workflowsReadError
+            }
+        }
         modelObservation = models.$models.sink { [weak self] installed in
             // The catalog publishes its new value before the property itself is set.
             self?.selectDefaults(from: installed)
@@ -110,37 +128,110 @@ final class StudioStore: ObservableObject {
 
     func generate() {
         do {
-            var opts = generation
-            guard !opts.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw StudioError("Enter a prompt.") }
-            let generator = try selected(activeGenerationID, .generation)
-            guard let profile = GenerationProfile(rawValue: generator.variant) else {
-                throw StudioError("This generation model requires a supported runtime.")
-            }
-            profile.configure(&opts)
-            let reference = try opts.reference.map(InputImage.init)
-            let referenceSize = try reference.map { try ImageFiles.dimensions(of: $0.url) }
-            if let reference, let referenceSize, opts.preserveReferenceSize == true {
-                (opts.width, opts.height) = referenceSize
-                try reference.validate()
-            } else {
-                opts.preserveReferenceSize = nil
-                let multiple = profile.dimensionMultiple
-                guard opts.width >= 64, opts.height >= 64, opts.width.isMultiple(of: multiple), opts.height.isMultiple(of: multiple) else {
-                    throw StudioError("Enter image dimensions of at least 64 pixels on each side, in multiples of \(multiple).")
-                }
-            }
-            try ImageFiles.validateDimensions(width: opts.width, height: opts.height)
-            guard (1...100).contains(opts.count), opts.steps > 0, (0...1).contains(opts.strength), opts.guidance.isFinite,
-                  opts.seed.map({ (0...Int(UInt32.max)).contains($0) }) ?? true else {
-                throw StudioError("Check the image count (1–100), steps, guidance, reference strength, and seed.")
-            }
-            let enhancer = opts.autoEnhance ? try selected(activeEnhancementID, .enhancement) : nil
-            let adapters = try opts.loras.map { try selected($0.modelID, .lora) }
-            let seeds = (0..<opts.count).map { i in opts.seed.map { ($0 + i) % (Int(UInt32.max) + 1) } ?? Int.random(in: 0...Int(UInt32.max)) }
-            enqueue(JobRecipe(generator: generator, enhancer: enhancer, loras: adapters, generation: opts, enhancement: enhancement,
-                              reference: reference, inputs: [], seeds: seeds, directory: outputDirectory, format: exportFormat, jpegQuality: jpegQuality),
-                    title: opts.count == 1 ? "Generate image" : "Generate \(opts.count) images")
+            _ = try submit(generation, generatorID: activeGenerationID, enhancerID: activeEnhancementID, enhancement: enhancement, title: nil)
         } catch { notice = error.localizedDescription }
+    }
+
+    func saveWorkflow(_ workflow: PipelineWorkflow) throws {
+        let name = workflow.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw StudioError("Enter a workflow name.") }
+        var saved = workflow
+        saved.name = name
+        var updated = workflows
+        if let i = updated.firstIndex(where: { $0.id == saved.id }) {
+            updated[i] = saved
+        } else {
+            updated.append(saved)
+        }
+        try persistWorkflows(updated)
+        workflows = updated
+    }
+
+    func runWorkflow(_ workflow: PipelineWorkflow) -> UUID? {
+        do {
+            var opts = workflow.generation
+            opts.autoEnhance = true
+            let name = workflow.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return try submit(opts, generatorID: workflow.generationModelID, enhancerID: workflow.enhancementModelID,
+                              enhancement: workflow.enhancement, title: "Workflow: " + (name.isEmpty ? "Untitled" : name))
+        } catch { notice = error.localizedDescription; return nil }
+    }
+
+    func queueRepair(source: URL, prompt: String, modelID: String) -> UUID? {
+        do {
+            let model = try selected(modelID, .generation)
+            guard model.variant == GenerationProfile.klein.rawValue else {
+                throw StudioError("Choose FLUX.2 Klein 9B for repair.")
+            }
+            let (width, height) = try ImageFiles.dimensions(of: source)
+            let scale = min(1, 1024 / Double(max(width, height)))
+            var options = GenerationOptions()
+            GenerationProfile.klein.defaultSampling.apply(to: &options)
+            options.prompt = prompt
+            options.reference = source
+            options.width = max(64, Int((Double(width) * scale / 16).rounded()) * 16)
+            options.height = max(64, Int((Double(height) * scale / 16).rounded()) * 16)
+            return try submit(options, generatorID: modelID, enhancerID: "", enhancement: EnhancementOptions(),
+                              title: "Repair for review", awaitsRepairReview: true)
+        } catch { notice = error.localizedDescription; return nil }
+    }
+
+    func upscaleReviewedRepair(jobID: UUID, modelID: String, scale: Double) -> UUID? {
+        do {
+            guard let repair = jobs.first(where: { $0.id == jobID }),
+                  repair.recipe.awaitsRepairReview == true, repair.status == .completed,
+                  let result = repair.results.first else {
+                throw StudioError("Wait for the repair to finish before upscaling.")
+            }
+            let model = try selected(modelID, .enhancement)
+            guard model.variant.hasPrefix("seedvr2-") else { throw StudioError("Choose a SeedVR2 model.") }
+            let input = try InputImage(result.original)
+            let options = EnhancementOptions(scale: scale)
+            _ = try ImageFiles.outputDimensions(for: input.url, options: options)
+            return enqueue(JobRecipe(generator: nil, enhancer: model, loras: [], generation: GenerationOptions(),
+                                     enhancement: options, reference: nil, inputs: [input], seeds: [result.seed],
+                                     directory: outputDirectory, format: exportFormat, jpegQuality: jpegQuality,
+                                     approvedRepairJobID: repair.id), title: "Upscale reviewed repair")
+        } catch { notice = error.localizedDescription; return nil }
+    }
+
+    private func submit(_ draft: GenerationOptions, generatorID: String, enhancerID: String,
+                        enhancement: EnhancementOptions, title: String?, awaitsRepairReview: Bool? = nil) throws -> UUID? {
+        var opts = draft
+        guard !opts.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw StudioError("Enter a prompt.") }
+        let generator = try selected(generatorID, .generation)
+        guard let profile = GenerationProfile(rawValue: generator.variant) else {
+            throw StudioError("This generation model requires a supported runtime.")
+        }
+        profile.configure(&opts)
+        let reference = try opts.reference.map(InputImage.init)
+        let referenceSize = try reference.map { try ImageFiles.dimensions(of: $0.url) }
+        if let reference, let referenceSize, opts.preserveReferenceSize == true {
+            (opts.width, opts.height) = referenceSize
+            try reference.validate()
+        } else {
+            opts.preserveReferenceSize = nil
+            let multiple = profile.dimensionMultiple
+            guard opts.width >= 64, opts.height >= 64, opts.width.isMultiple(of: multiple), opts.height.isMultiple(of: multiple) else {
+                throw StudioError("Enter image dimensions of at least 64 pixels on each side, in multiples of \(multiple).")
+            }
+        }
+        try ImageFiles.validateDimensions(width: opts.width, height: opts.height)
+        guard (1...100).contains(opts.count), opts.steps > 0, (0...1).contains(opts.strength), opts.guidance.isFinite,
+              opts.seed.map({ (0...Int(UInt32.max)).contains($0) }) ?? true else {
+            throw StudioError("Check the image count (1–100), steps, guidance, reference strength, and seed.")
+        }
+        let enhancer = opts.autoEnhance ? try selected(enhancerID, .enhancement) : nil
+        if title != nil, enhancer != nil {
+            _ = try ImageFiles.outputDimensions(width: opts.width, height: opts.height, options: enhancement)
+        }
+        let adapters = try opts.loras.map { try selected($0.modelID, .lora) }
+        let seeds = (0..<opts.count).map { i in opts.seed.map { ($0 + i) % (Int(UInt32.max) + 1) } ?? Int.random(in: 0...Int(UInt32.max)) }
+        let jobTitle = title ?? (opts.count == 1 ? "Generate image" : "Generate \(opts.count) images")
+        return enqueue(JobRecipe(generator: generator, enhancer: enhancer, loras: adapters, generation: opts, enhancement: enhancement,
+                                 reference: reference, inputs: [], seeds: seeds, directory: outputDirectory, format: exportFormat, jpegQuality: jpegQuality,
+                                 awaitsRepairReview: awaitsRepairReview),
+                       title: jobTitle)
     }
 
     func useGenerationSettings(from resultID: UUID, in jobID: UUID) throws {
@@ -193,13 +284,15 @@ final class StudioStore: ObservableObject {
         return model
     }
 
-    private func enqueue(_ recipe: JobRecipe, title: String) {
-        if let queueReadError { notice = queueReadError; return }
+    @discardableResult
+    private func enqueue(_ recipe: JobRecipe, title: String) -> UUID? {
+        if let queueReadError { notice = queueReadError; return nil }
         var job = StudioJob(id: UUID(), title: title, recipe: recipe)
         if recipe.generator != nil { job.generationGroupID = activeGenerationGroupID ?? UUID() }
         jobs.insert(job, at: 0)
         persist()
         schedule()
+        return job.id
     }
 
     private var activeGenerationGroupID: UUID? {
@@ -413,7 +506,7 @@ final class StudioStore: ObservableObject {
         do {
             var paths: [String: URL] = [:]
             for model in stage where paths[model.id] == nil {
-                paths[model.id] = try await ModelInspector.shared.inferenceSnapshot(of: model, in: root)
+                paths[model.id] = try await snapshotModel(model, root)
             }
             try Task.checkCancellation()
             verifiedRoute = VerifiedRoute(directory: root, paths: paths)
@@ -458,7 +551,13 @@ final class StudioStore: ObservableObject {
             update(job.id) { $0.status = .completed; $0.progress = 1; $0.message = "Completed" }
         } catch {
             stopWorker()
-            if !Task.isCancelled { update(job.id) { $0.status = .failed; $0.message = error.localizedDescription } }
+            if !Task.isCancelled {
+                let message = error.localizedDescription
+                update(job.id) { $0.status = .failed; $0.message = message }
+                if job.recipe.generator == nil, notice == nil {
+                    notice = message
+                }
+            }
         }
     }
 
@@ -528,7 +627,7 @@ final class StudioStore: ObservableObject {
                     if stagePaths == nil {
                         var stageModels: [StudioModel] = []
                         for expected in [model] + adapters {
-                            stageModels.append(try await models.resolve(expected))
+                            stageModels.append(try await resolveModel(expected))
                         }
                         stagePaths = try await verifiedPaths(for: stageModels)
                         if generating, model.variant == GenerationProfile.sdxl.rawValue,
@@ -634,6 +733,12 @@ final class StudioStore: ObservableObject {
     private func writeQueue(_ state: [StudioJob]) throws {
         try FileManager.default.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
+    }
+
+    private func persistWorkflows(_ state: [PipelineWorkflow]) throws {
+        if let workflowsReadError { throw StudioError(workflowsReadError) }
+        try FileManager.default.createDirectory(at: workflowsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(state).write(to: workflowsURL, options: .atomic)
     }
 
     private func persistPreferences() {

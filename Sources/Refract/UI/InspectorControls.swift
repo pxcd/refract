@@ -57,7 +57,7 @@ struct GenerationControls: View {
                 }
             }
         }
-        if profile.usesSDXLControls {
+        if profile.supportsReference {
             Section("Reference image") {
                 if let reference = studio.generation.reference {
                     HStack {
@@ -67,12 +67,14 @@ struct GenerationControls: View {
                         Button { studio.generation.reference = nil } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.borderless).help("Remove reference")
                     }
-                    Toggle("Use Reference Resolution", isOn: Binding(
-                        get: { studio.generation.preserveReferenceSize == true },
-                        set: { studio.generation.preserveReferenceSize = $0 }
-                    ))
-                    .toggleStyle(.switch)
-                    ValueSlider(label: "Denoise strength", value: $studio.generation.strength, range: 0.01...1)
+                    if profile.usesSDXLControls {
+                        Toggle("Use Reference Resolution", isOn: Binding(
+                            get: { studio.generation.preserveReferenceSize == true },
+                            set: { studio.generation.preserveReferenceSize = $0 }
+                        ))
+                        .toggleStyle(.switch)
+                        ValueSlider(label: "Denoise strength", value: $studio.generation.strength, range: 0.01...1)
+                    }
                 } else {
                     Button {
                         if let url = StudioPanels.choose("Choose reference image", types: [.image]).first { setReference(url) }
@@ -175,7 +177,7 @@ struct GenerationControls: View {
             if profile.supportsNegativePrompt {
                 ControlSection(title: "Negative prompt") {
                     TextField("Exclude from image", text: $studio.generation.negativePrompt, axis: .vertical)
-                        .textFieldStyle(.roundedBorder).lineLimit(2...5)
+                        .textFieldStyle(.roundedBorder).lineLimit(4...5)
                 }
             }
             if profile.usesSDXLControls {
@@ -247,6 +249,7 @@ struct GenerationControls: View {
 
 struct EnhancementControls: View {
     @EnvironmentObject private var studio: StudioStore
+    @EnvironmentObject private var models: ModelStore
     @Binding var inputs: [URL]
     @State private var dropTargeted = false
 
@@ -305,9 +308,11 @@ struct EnhancementControls: View {
                 .accessibilityLabel("Choose enhancement output folder")
             }
         }
-        Section("Input softness") {
-            ValueSlider(label: "Input softness", value: $studio.enhancement.softness, range: 0...1, showsLabel: false)
-                .help("Downsample the conditioning image to soften input detail before restoration.")
+        if models.models.first(where: { $0.id == studio.activeEnhancementID })?.variant != "diffbir-v2.1" {
+            Section("Input softness") {
+                ValueSlider(label: "Input softness", value: $studio.enhancement.softness, range: 0...1, showsLabel: false)
+                    .help("Downsample the conditioning image to soften input detail before restoration.")
+            }
         }
     }
 

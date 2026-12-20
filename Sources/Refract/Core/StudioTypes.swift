@@ -65,6 +65,15 @@ struct EnhancementOptions: Codable, Hashable {
     var softness = 0.0
 }
 
+struct PipelineWorkflow: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var name: String
+    var generationModelID: String
+    var enhancementModelID: String
+    var generation = GenerationOptions()
+    var enhancement = EnhancementOptions()
+}
+
 enum JobStatus: String, Codable, CaseIterable {
     case pending, running, completed, failed, cancelled
 }
@@ -173,6 +182,8 @@ struct JobRecipe: Codable {
     let directory: URL
     let format: ExportFormat
     let jpegQuality: Double
+    var awaitsRepairReview: Bool? = nil
+    var approvedRepairJobID: UUID? = nil
 }
 
 struct StudioJob: Codable, Identifiable {
