@@ -18,7 +18,7 @@ final class StudioStore: ObservableObject {
         didSet {
             guard !activeGenerationID.isEmpty, SamplingPreset(oldValue) != SamplingPreset(generation) else { return }
             if let data = try? JSONEncoder().encode(SamplingPreset(generation)) {
-                defaults.set(data, forKey: "sampling-" + activeGenerationID)
+                defaults?.set(data, forKey: "sampling-" + activeGenerationID)
             }
         }
     }
@@ -32,9 +32,9 @@ final class StudioStore: ObservableObject {
     private let worker: InferenceClient
     private let resolveModel: (StudioModel) async throws -> StudioModel
     private let snapshotModel: (StudioModel, URL) async throws -> URL
-    private let defaults: UserDefaults
-    private let stateURL: URL
-    private let workflowsURL: URL
+    private let defaults: UserDefaults?
+    private let stateURL: URL?
+    private let workflowsURL: URL?
     private var queueReadError: String?
     private var workflowsReadError: String?
     private var underCriticalPressure = false
@@ -49,7 +49,7 @@ final class StudioStore: ObservableObject {
     private var pressure: DispatchSourceMemoryPressure?
     private var modelObservation: AnyCancellable?
 
-    init(models: ModelStore, worker: InferenceClient, directory: URL, defaults: UserDefaults = .standard,
+    init(models: ModelStore, worker: InferenceClient, directory: URL?, defaults: UserDefaults? = .standard,
          resolveModel: ((StudioModel) async throws -> StudioModel)? = nil,
          snapshotModel: ((StudioModel, URL) async throws -> URL)? = nil) {
         self.models = models
@@ -57,15 +57,15 @@ final class StudioStore: ObservableObject {
         self.resolveModel = resolveModel ?? { try await models.resolve($0) }
         self.snapshotModel = snapshotModel ?? { try await ModelInspector.shared.inferenceSnapshot(of: $0, in: $1) }
         self.defaults = defaults
-        stateURL = directory.appendingPathComponent("jobs.json")
-        workflowsURL = directory.appendingPathComponent("workflows.json")
-        activeGenerationID = defaults.string(forKey: "generationModel") ?? ""
-        activeEnhancementID = defaults.string(forKey: "enhancementModel") ?? ""
-        outputDirectory = defaults.url(forKey: "outputFolder") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Refract")
-        exportFormat = ExportFormat(rawValue: defaults.string(forKey: "exportType") ?? "") ?? .png
-        jpegQuality = defaults.object(forKey: "jpegQuality") as? Double ?? 0.92
-        do {
-            if FileManager.default.fileExists(atPath: stateURL.path) {
+        stateURL = directory?.appendingPathComponent("jobs.json")
+        workflowsURL = directory?.appendingPathComponent("workflows.json")
+        activeGenerationID = defaults?.string(forKey: "generationModel") ?? ""
+        activeEnhancementID = defaults?.string(forKey: "enhancementModel") ?? ""
+        outputDirectory = defaults?.url(forKey: "outputFolder") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Refract")
+        exportFormat = ExportFormat(rawValue: defaults?.string(forKey: "exportType") ?? "") ?? .png
+        jpegQuality = defaults?.object(forKey: "jpegQuality") as? Double ?? 0.92
+        if let stateURL, FileManager.default.fileExists(atPath: stateURL.path) {
+            do {
                 jobs = try JSONDecoder().decode([StudioJob].self, from: Data(contentsOf: stateURL))
                 for i in jobs.indices where jobs[i].status == .running {
                     jobs[i].status = .failed
@@ -75,13 +75,13 @@ final class StudioStore: ObservableObject {
                 for i in jobs.indices where jobs[i].status == .pending && jobs[i].recipe.generator != nil && jobs[i].generationGroupID == nil {
                     jobs[i].generationGroupID = group
                 }
+            } catch {
+                queueReadError = "Could not read " + stateURL.path + ". The existing queue is preserved. " + error.localizedDescription
+                notice = queueReadError
             }
-        } catch {
-            queueReadError = "Could not read " + stateURL.path + ". The existing queue is preserved. " + error.localizedDescription
-            notice = queueReadError
         }
         restoreSamplingPreset()
-        if FileManager.default.fileExists(atPath: workflowsURL.path) {
+        if let workflowsURL, FileManager.default.fileExists(atPath: workflowsURL.path) {
             do {
                 workflows = try JSONDecoder().decode([PipelineWorkflow].self, from: Data(contentsOf: workflowsURL))
             } catch {
@@ -113,7 +113,7 @@ final class StudioStore: ObservableObject {
 
     private func restoreSamplingPreset() {
         let key = "sampling-" + activeGenerationID
-        let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(SamplingPreset.self, from: $0) }
+        let saved = defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode(SamplingPreset.self, from: $0) }
         (saved ?? generationProfile.defaultSampling).apply(to: &generation)
     }
 
@@ -127,9 +127,17 @@ final class StudioStore: ObservableObject {
     }
 
     func generate() {
-        do {
-            _ = try submit(generation, generatorID: activeGenerationID, enhancerID: activeEnhancementID, enhancement: enhancement, title: nil)
-        } catch { notice = error.localizedDescription }
+        do { try queueGeneration(generation, modelID: activeGenerationID) }
+        catch { notice = error.localizedDescription }
+    }
+
+    @discardableResult
+    func queueGeneration(_ draft: GenerationOptions, modelID: String) throws -> UUID {
+        guard let id = try submit(draft, generatorID: modelID, enhancerID: activeEnhancementID,
+                                  enhancement: enhancement, title: nil) else {
+            throw StudioError(notice ?? "Could not queue generation.")
+        }
+        return id
     }
 
     func saveWorkflow(_ workflow: PipelineWorkflow) throws {
@@ -264,17 +272,41 @@ final class StudioStore: ObservableObject {
     func enhance(_ urls: [URL]) {
         do {
             let model = try selected(activeEnhancementID, .enhancement)
-            let options = enhancement, directory = outputDirectory, format = exportFormat, quality = jpegQuality
+            let draft = enhancementDraft(model: model)
             Task {
-                do {
-                    let inputs = try await Task.detached(priority: .userInitiated) { try ImageFiles.expand(urls) }.value
-                    enqueue(JobRecipe(generator: nil, enhancer: model, loras: [], generation: GenerationOptions(), enhancement: options, reference: nil,
-                                      inputs: inputs, seeds: inputs.map { _ in Int.random(in: 0...Int(UInt32.max)) },
-                                      directory: directory, format: format, jpegQuality: quality),
-                            title: inputs.count == 1 ? "Enhance " + inputs[0].url.lastPathComponent : "Enhance \(inputs.count) images")
-                } catch { notice = error.localizedDescription }
+                do { try await queueEnhancement(urls, draft: draft) }
+                catch { notice = error.localizedDescription }
             }
         } catch { notice = error.localizedDescription }
+    }
+
+    func queueEnhancement(_ urls: [URL], modelID: String) async throws -> UUID {
+        try await queueEnhancement(urls, draft: enhancementDraft(model: selected(modelID, .enhancement)))
+    }
+
+    private func enhancementDraft(model: StudioModel) -> EnhancementDraft {
+        EnhancementDraft(model: model, options: enhancement, directory: outputDirectory, format: exportFormat, quality: jpegQuality)
+    }
+
+    private struct EnhancementDraft {
+        let model: StudioModel
+        let options: EnhancementOptions
+        let directory: URL
+        let format: ExportFormat
+        let quality: Double
+    }
+
+    @discardableResult
+    private func queueEnhancement(_ urls: [URL], draft: EnhancementDraft) async throws -> UUID {
+        let inputs = try await Task.detached(priority: .userInitiated) { try ImageFiles.expand(urls) }.value
+        try Task.checkCancellation()
+        let recipe = JobRecipe(generator: nil, enhancer: draft.model, loras: [], generation: GenerationOptions(),
+                               enhancement: draft.options, reference: nil, inputs: inputs,
+                               seeds: inputs.map { _ in Int.random(in: 0...Int(UInt32.max)) },
+                               directory: draft.directory, format: draft.format, jpegQuality: draft.quality)
+        let title = inputs.count == 1 ? "Enhance " + inputs[0].url.lastPathComponent : "Enhance \(inputs.count) images"
+        guard let id = enqueue(recipe, title: title) else { throw StudioError(notice ?? "Could not queue enhancement.") }
+        return id
     }
 
     private func selected(_ id: String, _ kind: ModelKind) throws -> StudioModel {
@@ -731,17 +763,20 @@ final class StudioStore: ObservableObject {
     }
 
     private func writeQueue(_ state: [StudioJob]) throws {
+        guard let stateURL else { return }
         try FileManager.default.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
     }
 
     private func persistWorkflows(_ state: [PipelineWorkflow]) throws {
+        guard let workflowsURL else { return }
         if let workflowsReadError { throw StudioError(workflowsReadError) }
         try FileManager.default.createDirectory(at: workflowsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(state).write(to: workflowsURL, options: .atomic)
     }
 
     private func persistPreferences() {
+        guard let defaults else { return }
         defaults.set(activeGenerationID, forKey:"generationModel")
         defaults.set(activeEnhancementID, forKey:"enhancementModel")
         defaults.set(outputDirectory, forKey:"outputFolder")

@@ -1,6 +1,17 @@
 import SwiftUI
 
 @main
+enum RefractMain {
+    @MainActor static func main() {
+        let arguments = CommandLine.arguments.dropFirst()
+        if arguments.first == "--cli" {
+            Task { exit(await RefractCLI.run(Array(arguments.dropFirst()))) }
+            dispatchMain()
+        }
+        RefractApp.main()
+    }
+}
+
 struct RefractApp: App {
     @NSApplicationDelegateAdaptor(RefractLifecycle.self) private var lifecycle
     @StateObject private var models: ModelStore

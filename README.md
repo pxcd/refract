@@ -47,6 +47,20 @@ Open **Job Queue** to track progress, retry an unfinished job, or use **Cancel A
 
 Open **History** to search past renders by prompt, model, or date. Use a result’s **Use Settings** action, or right-click a generated thumbnail and choose **Use Settings from This Image**, to restore the prompts, exact seed, model, and LoRAs. History remains searchable after clearing the filmstrip. **Manage History → Clear History** hides those entries and keeps the job records. **Erase Finished Generation Jobs** removes the saved recipes and thumbnails for finished jobs from Refract. Previously saved image files, companion files, and exported settings stay on disk. Receipts created by older versions can contain prompts and local paths.
 
+## Command-line automation
+
+Call the packaged executable directly from Terminal or a script. Use `models` to get the IDs of models already registered with Refract, then substitute the appropriate IDs below.
+
+```sh
+refract="$PWD/build/Refract.app/Contents/MacOS/Refract"
+"$refract" --cli models
+"$refract" --cli enhance --model "$enhancer_id" --scale 1 --output ./restored -- ./scans
+"$refract" --cli generate --model "$generator_id" --output ./renders \
+  --prompt 'A red enamel coffee pot on an oak table' --seed 42 --count 2
+```
+
+These commands run without a window using the bundled worker and a read-only view of the local model catalog. Pass `--catalog-dir` to read a separate `model-index.json`. Each job runs until completion and writes PNGs and their normal recovery receipts to `--output`. It returns a JSON summary with output paths, seeds, elapsed seconds, and job status on stdout. Failures exit nonzero and send diagnostics to stderr. A failed job may report files completed before the failure. CLI jobs run separately from the desktop queue and history. Run jobs sequentially when they share the same GPU. Use `--cli --help` for options.
+
 ## Runtime and licenses
 
 Exports use the model’s sRGB image output and preserve source files. Refract supports images up to 67,108,864 pixels and 65,535 pixels per side. Fit previews decode at display size. Zooming requests the full-resolution image within that budget.
