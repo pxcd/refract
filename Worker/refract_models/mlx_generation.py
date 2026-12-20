@@ -1,4 +1,4 @@
-"""Text-to-image from verified, locally stored MLX packages."""
+"""Text-to-image and instruction editing from verified local MLX packages."""
 
 from functools import partial
 from pathlib import Path
@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from .image_input import input_image
 
 KLEIN = "flux2-klein-9b"
+QWEN_EDIT = "qwen-image-edit-2511"
 
 
 class MLXGeneration:
@@ -15,6 +16,7 @@ class MLXGeneration:
         "flux1-krea-dev": "krea-dev",
         KLEIN: "black-forest-labs/FLUX.2-klein-9B",
         "qwen-image-2512": "Qwen/Qwen-Image-2512",
+        QWEN_EDIT: "Qwen/Qwen-Image-Edit-2511",
         "z-image-turbo": "z-image-turbo",
     }
     variants = tuple(model_names)
@@ -25,8 +27,10 @@ class MLXGeneration:
             raise ValueError("MLX generation requires a complete model package folder")
         variant = request["modelVariant"]
         editing = bool(request.get("inputPath"))
-        if request.get("loras") or (editing and variant != KLEIN):
+        if request.get("loras") or (editing and variant not in (KLEIN, QWEN_EDIT)):
             raise ValueError("Unsupported reference image or LoRA for this MLX route")
+        if variant == QWEN_EDIT and not editing:
+            raise ValueError("Qwen Image Edit 2511 requires a source image")
         width, height = request["width"], request["height"]
         if any(edge < 64 or edge % 16 for edge in (width, height)):
             raise ValueError("Enter dimensions of at least 64 pixels, in multiples of 16")
@@ -61,7 +65,7 @@ class MLXGeneration:
         options = {}
         if request["modelVariant"] != "z-image-turbo":
             options["guidance"] = request["guidance"]
-        if request["modelVariant"] == "qwen-image-2512":
+        if request["modelVariant"] in ("qwen-image-2512", QWEN_EDIT):
             options["negative_prompt"] = request.get("negativePrompt") or None
 
         unsubscribe = self.model.callbacks.subscribe_progress(report)
@@ -76,7 +80,7 @@ class MLXGeneration:
                     source = Path(directory) / "source.png"
                     input_image(request["inputPath"]).save(source, icc_profile=None, exif=b"")
                     image = self.model.generate_image(
-                        image_paths=[source], canvas_policy="exact-resize", **options,
+                        image_paths=[str(source)], canvas_policy="exact-resize", **options,
                     )
             else:
                 image = self.model.generate_image(**options)

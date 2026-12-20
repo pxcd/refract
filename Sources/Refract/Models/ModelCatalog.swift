@@ -138,6 +138,26 @@ enum RefractCatalog {
             .init("vae/0.safetensors", 253586147, "2c2db147e652a0e011c1c5f40345ab84e9a95819ee9c7b29eb29f245cccd8f64"),
             .init("vae/model.safetensors.index.json", 13512, "b0196601c3c7ed7381ccb7fa2a085b402241130a")
         ]),
+        .init(id: "qwen-image-edit-2511-q4", name: "Qwen Image Edit 2511", kind: .generation, variant: "qwen-image-edit-2511", precision: "MLX Mixed Q4/Q8", license: "Apache-2.0", detail: "Edit a source image with a text instruction.", repository: "AbstractFramework/qwen-image-edit-2511-4bit", revision: "dbc6d597c1316fc34c0f7726904121a284a69c0b", files: [
+            .init("LICENSE.md", 11358, "d645695673349e3947e8e5ae42332d0ac3164cd7"),
+            .init("README.md", 2306, "28e8077bd4071bc5bb0c52a6fcb088fde673a7c9"),
+            .init("text_encoder/0.safetensors", 2142182659, "b17f5c5e9a67d4e1e99661429afe277cacc6dfa1b29d505bf38d8b5f1e4ad0da"),
+            .init("text_encoder/1.safetensors", 2146261507, "c7ddb2c4306d9aa0302788597db05b7b2a0654071902e850478993145bef8764"),
+            .init("text_encoder/2.safetensors", 541485131, "de51a47f671100e3e5af3b096448c1a4c3a391122a76b2373a0836a66e041ce1"),
+            .init("text_encoder/model.safetensors.index.json", 92268, "863ce4f1b0f870c1d7f058b262267705363c6125"),
+            .init("tokenizer/tokenizer.json", 11417006, "444a80c37c7f34f485c050cf374595a0cb7d88735459cf0505fd204453c33178"),
+            .init("tokenizer/tokenizer_config.json", 269, "3299687e615af5b239e5000b69cb0cb62ee2008f"),
+            .init("transformer/0.safetensors", 2133769869, "738989aa3891a1f56c1d6c0b2e1050c29eddbdffffc18ed678d071095c0b8bfa"),
+            .init("transformer/1.safetensors", 2142940100, "7c71d0530db3b07f745bb5b77f9e41044bd5c05ddb8e4eb60a01f679b55a6b0c"),
+            .init("transformer/2.safetensors", 2103978106, "483486b6b9948e482d027f05a260772e2dae30d771dffb49d35154fb36a1fdcb"),
+            .init("transformer/3.safetensors", 2121682265, "3ce0d2271c98b0516e9a993c3c83bd1e780228c648b1a120911841ef1f483e3a"),
+            .init("transformer/4.safetensors", 2142940118, "8f98dc70700270fa0f65792842df7dad5741fa84c3f3bc08f032d569a6a94572"),
+            .init("transformer/5.safetensors", 2103978210, "9eac33fb04eb1c09e673f41f4fed1d77bdde5ca67bcd85418c547c602c00d005"),
+            .init("transformer/6.safetensors", 449941880, "dd7d04622b0d2c462ba316347e2337c8f49075adfe897584b836c8cd51caa85a"),
+            .init("transformer/model.safetensors.index.json", 241693, "30943ca4517231bf5b17be2dce3f7c6cb7f70731"),
+            .init("vae/0.safetensors", 253586147, "2c2db147e652a0e011c1c5f40345ab84e9a95819ee9c7b29eb29f245cccd8f64"),
+            .init("vae/model.safetensors.index.json", 13512, "b0196601c3c7ed7381ccb7fa2a085b402241130a")
+        ]),
         .init(id: "z-image-turbo-q4", name: "Z-Image Turbo", kind: .generation, variant: "z-image-turbo", precision: "MLX Q4", license: "Apache-2.0", detail: "Tongyi’s distilled text-to-image model for short generation runs.", repository: "AbstractFramework/z-image-turbo-4bit", revision: "0548f8787a105e240924f05ecf304b2d0436a5cf", files: [
             .init("LICENSE.md", 11358, "d645695673349e3947e8e5ae42332d0ac3164cd7"),
             .init("README.md", 1786, "dcd43a0c6ff8f337dd420a2d5768fbf0c7725640"),

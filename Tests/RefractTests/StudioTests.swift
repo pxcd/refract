@@ -103,7 +103,7 @@ final class StudioTests: XCTestCase {
         XCTAssertNil(reopened.notice)
     }
 
-    @MainActor private func workflowFixture() throws -> (URL, StudioStore, TestClient, PipelineWorkflow) {
+    @MainActor private func workflowFixture(profile: GenerationProfile = .sdxl) throws -> (URL, StudioStore, TestClient, PipelineWorkflow) {
         struct Index: Encodable {
             let models: [StudioModel]
             let modelDirectory: URL
@@ -112,7 +112,7 @@ final class StudioTests: XCTestCase {
         let root = try temporary()
         let models = [
             StudioModel(id: "generation-fixture", name: "Fixture generator", kind: .generation, path: root.path,
-                        variant: "sdxl", configPath: nil, precision: "", license: "", bytes: 0, managed: false),
+                        variant: profile.rawValue, configPath: nil, precision: "", license: "", bytes: 0, managed: false),
             StudioModel(id: "enhancement-fixture", name: "Fixture enhancer", kind: .enhancement, path: root.path,
                         variant: "seedvr2-3b", configPath: nil, precision: "", license: "", bytes: 0, managed: false),
         ]
@@ -173,6 +173,27 @@ final class StudioTests: XCTestCase {
         XCTAssertEqual(studio.jobs.first?.id, id)
         XCTAssertEqual(studio.jobs.first?.status, .failed)
         XCTAssertEqual(client.requests.map(\.operation), ["generate"])
+    }
+
+    @MainActor func testQwenRepairRequiresApprovalBeforeSeedVR2() async throws {
+        let (root, studio, client, workflow) = try workflowFixture(profile: .qwenEdit)
+        let source = root.appendingPathComponent("source.png")
+        try writeImage(source, width: 128, height: 96)
+        let repairID = try XCTUnwrap(studio.queueRepair(source: source, prompt: "Repair the glare.",
+                                                        modelID: workflow.generationModelID))
+        XCTAssertNil(studio.upscaleReviewedRepair(jobID: repairID, modelID: workflow.enhancementModelID, scale: 2))
+        try await wait(studio)
+        XCTAssertEqual(studio.jobs.count, 1)
+        let repair = try XCTUnwrap(studio.jobs.first)
+        XCTAssertEqual(repair.status, .completed)
+        XCTAssertEqual(repair.recipe.reference?.url, source)
+        XCTAssertEqual(client.requests.map(\.modelVariant), [GenerationProfile.qwenEdit.rawValue])
+        XCTAssertEqual(client.requests.first?.steps, 20)
+        let repairedImage = try XCTUnwrap(repair.results.first?.original)
+        XCTAssertNotNil(studio.upscaleReviewedRepair(jobID: repairID, modelID: workflow.enhancementModelID, scale: 2))
+        try await wait(studio)
+        XCTAssertEqual(client.requests.map(\.operation), ["generate", "enhance"])
+        XCTAssertEqual(client.requests.last?.inputPath, repairedImage.path)
     }
 
     @MainActor func testStandaloneEnhancementFailureShowsNotice() async throws {

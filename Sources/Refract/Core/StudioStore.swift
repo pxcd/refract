@@ -168,13 +168,13 @@ final class StudioStore: ObservableObject {
     func queueRepair(source: URL, prompt: String, modelID: String) -> UUID? {
         do {
             let model = try selected(modelID, .generation)
-            guard model.variant == GenerationProfile.klein.rawValue else {
-                throw StudioError("Choose FLUX.2 Klein 9B for repair.")
+            guard let profile = GenerationProfile(rawValue: model.variant), profile.supportsRepair else {
+                throw StudioError("Choose FLUX.2 Klein 9B or Qwen Image Edit 2511 for repair.")
             }
             let (width, height) = try ImageFiles.dimensions(of: source)
             let scale = min(1, 1024 / Double(max(width, height)))
             var options = GenerationOptions()
-            GenerationProfile.klein.defaultSampling.apply(to: &options)
+            profile.defaultSampling.apply(to: &options)
             options.prompt = prompt
             options.reference = source
             options.width = max(64, Int((Double(width) * scale / 16).rounded()) * 16)
@@ -212,6 +212,9 @@ final class StudioStore: ObservableObject {
             throw StudioError("This generation model requires a supported runtime.")
         }
         profile.configure(&opts)
+        if profile.requiresReference, opts.reference == nil {
+            throw StudioError("Add a source image to edit with Qwen Image Edit 2511.")
+        }
         let reference = try opts.reference.map(InputImage.init)
         let referenceSize = try reference.map { try ImageFiles.dimensions(of: $0.url) }
         if let reference, let referenceSize, opts.preserveReferenceSize == true {

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct WorkflowsView: View {
     @EnvironmentObject private var studio: StudioStore
@@ -148,6 +149,16 @@ struct WorkflowsView: View {
                         }
                     ))
                     TextField("Prompt", text: workflow.generation.prompt, axis: .vertical).lineLimit(3...5)
+                    if profile?.requiresReference == true {
+                        Button("Choose Source Image…") {
+                            if let url = StudioPanels.choose("Choose source image", types: [.image]).first {
+                                workflow.generation.reference.wrappedValue = url
+                            }
+                        }
+                        if let source = workflow.generation.reference.wrappedValue {
+                            Text(source.lastPathComponent).lineLimit(1).truncationMode(.middle)
+                        }
+                    }
                     if profile?.supportsNegativePrompt == true {
                         TextField("Negative prompt", text: workflow.generation.negativePrompt, axis: .vertical)
                             .lineLimit(4...5)

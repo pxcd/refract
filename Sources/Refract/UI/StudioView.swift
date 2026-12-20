@@ -383,7 +383,9 @@ struct StudioView: View {
         .buttonBorderShape(.capsule)
         .controlSize(.large)
         .keyboardShortcut(.return, modifiers: .command)
-        .disabled(studio.generation.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || studio.activeGenerationID.isEmpty)
+        .disabled(studio.generation.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                  studio.activeGenerationID.isEmpty ||
+                  (studio.generationProfile.requiresReference && studio.generation.reference == nil))
         .overlay {
             if generating {
                 TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { tick in

@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct RepairWorkflowDraft {
     var source: URL?
     var prompt = "Repair visible damage while preserving faces, lettering, grain, and composition."
+    var repairModelID = ""
     var seedVRModelID = ""
     var scale = 2.0
     var repairID: UUID?
@@ -15,8 +16,13 @@ struct RepairWorkflowView: View {
     @Binding var draft: RepairWorkflowDraft
     @State private var showUpscaled = false
 
-    private var klein: StudioModel? {
-        models.models.first { $0.kind == .generation && $0.variant == GenerationProfile.klein.rawValue }
+    private var repairModels: [StudioModel] {
+        models.models.filter { $0.kind == .generation && GenerationProfile(rawValue: $0.variant)?.supportsRepair == true }
+    }
+    private var repairModel: StudioModel? {
+        repairModels.first(where: { $0.id == draft.repairModelID })
+            ?? repairModels.first(where: { $0.variant == GenerationProfile.klein.rawValue })
+            ?? repairModels.first
     }
     private var seedVRModels: [StudioModel] {
         models.models.filter { $0.kind == .enhancement && $0.variant.hasPrefix("seedvr2-") }
@@ -26,6 +32,13 @@ struct RepairWorkflowView: View {
         return seedVRModels.first(where: { $0.variant == "seedvr2-3b" })?.id ?? seedVRModels.first?.id ?? ""
     }
     private var repair: StudioJob? { studio.jobs.first { $0.id == draft.repairID } }
+    private var reviewedRepairs: [StudioJob] {
+        guard let source = draft.source?.standardizedFileURL else { return [] }
+        return studio.jobs.filter {
+            $0.recipe.awaitsRepairReview == true && $0.status == .completed && !$0.results.isEmpty &&
+                $0.recipe.reference?.url.standardizedFileURL == source
+        }
+    }
     private var upscale: StudioJob? {
         guard let id = draft.repairID else { return nil }
         return studio.jobs.first { $0.recipe.approvedRepairJobID == id }
@@ -38,7 +51,17 @@ struct RepairWorkflowView: View {
             preview.frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             Form {
-                Section("Repair with FLUX.2 Klein 9B") {
+                Section("Repair") {
+                    if repairModels.isEmpty {
+                        Text("Install FLUX.2 Klein 9B or Qwen Image Edit 2511 in Models.").foregroundStyle(.secondary)
+                    } else {
+                        Picker("Repair model", selection: Binding(
+                            get: { repairModel?.id ?? "" }, set: { draft.repairModelID = $0 }
+                        )) {
+                            ForEach(repairModels) { Text($0.name).tag($0.id) }
+                        }
+                        .disabled(busy)
+                    }
                     Button("Choose Source Image…") {
                         if let url = StudioPanels.choose("Choose source image", types: [.image]).first {
                             draft.source = url
@@ -52,22 +75,36 @@ struct RepairWorkflowView: View {
                     }
                     TextField("Repair instruction", text: $draft.prompt, axis: .vertical)
                         .lineLimit(3...6)
-                    if klein == nil {
-                        Text("Install FLUX.2 Klein 9B in Models.").foregroundStyle(.secondary)
-                    }
                     Button("Repair Image") {
-                        guard let source = draft.source, let klein else { return }
-                        if let id = studio.queueRepair(source: source, prompt: draft.prompt, modelID: klein.id) {
+                        guard let source = draft.source, let repairModel else { return }
+                        if let id = studio.queueRepair(source: source, prompt: draft.prompt, modelID: repairModel.id) {
                             draft.repairID = id
                             showUpscaled = false
                         }
                     }
-                    .disabled(busy || draft.source == nil || klein == nil ||
+                    .disabled(busy || draft.source == nil || repairModel == nil ||
                               draft.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     jobStatus(repair)
                 }
 
                 Section("Review and Upscale") {
+                    if !reviewedRepairs.isEmpty {
+                        Picker("Repair to review", selection: Binding(
+                            get: { reviewedRepairs.contains(where: { $0.id == draft.repairID }) ? draft.repairID : nil },
+                            set: {
+                                draft.repairID = $0
+                                showUpscaled = false
+                            }
+                        )) {
+                            if repaired == nil { Text("Choose a repair").tag(nil as UUID?) }
+                            ForEach(reviewedRepairs) { job in
+                                let name = job.recipe.generator?.name ?? "Repair"
+                                let time = job.results.first?.createdAt?.formatted(date: .abbreviated, time: .standard)
+                                Text(time.map { "\(name) · \($0)" } ?? name).tag(Optional(job.id))
+                            }
+                        }
+                        .disabled(busy)
+                    }
                     Text(repaired == nil ? "The repair will appear here for review before upscaling." :
                             "Compare the repair with its source, then approve the repair to start SeedVR2.")
                         .foregroundStyle(.secondary)
@@ -106,6 +143,7 @@ struct RepairWorkflowView: View {
             draft.source = prior.recipe.reference?.url
             draft.prompt = prior.recipe.generation.prompt
             draft.repairID = prior.id
+            draft.repairModelID = prior.recipe.generator?.id ?? ""
         }
     }
 
