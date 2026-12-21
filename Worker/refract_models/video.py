@@ -228,6 +228,9 @@ def finish_video(source, output, dimensions, rate, frames, audio, *, tag_restora
                 with av.open(str(remuxed), mode="w", format="mp4", options={"movflags": "+faststart+write_colr"}) as target:
                     video_in = processed.streams.video[0]
                     video_out = target.add_stream_from_template(video_in)
+                    if video_in.codec_context.name == "hevc" and video_in.codec_context.codec_tag == "hvc1":
+                        # PyAV defaults to hev1 on remux, which AVFoundation cannot decode here.
+                        video_out.codec_context.codec_tag = "hvc1"
                     tagged = None
                     if tag_restoration:
                         video_out.codec_context.sample_aspect_ratio = aspect
