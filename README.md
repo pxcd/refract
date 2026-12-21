@@ -77,6 +77,8 @@ The video routes accept progressive SDR video with constant frame timing, one vi
 
 The Video workspace adds `-restore`, `-upscale`, or `-restore-upscale` to the chosen filename. If the name is taken, it picks the next free numbered filename, such as `Match-upscale (1).mp4`.
 
+MetalFX upscaling fits inside 3840×2160 or 2160×3840. At 2× that allows input up to 1920×1080 or 1080×1920. At 4× it allows up to 960×540 or 540×960. **Restore + Upscale** also applies the selected restoration model's input limits.
+
 ## Runtime and licenses
 
 Exports use the model’s sRGB image output and preserve source files. Refract supports images up to 67,108,864 pixels and 65,535 pixels per side. Fit previews decode at display size. Zooming requests the full-resolution image within that budget.

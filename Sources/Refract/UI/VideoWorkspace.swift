@@ -102,27 +102,22 @@ struct VideoWorkspace: View {
                         .frame(maxWidth: 220)
                     }
                 } else {
-                    ContentUnavailableView {
-                        Label("Select a video", systemImage: "film")
-                    } description: {
-                        Text("Drop an MP4 or MOV here.")
-                    } actions: {
-                        Button("Choose Video…", action: chooseSource)
-                    }
+                    ContentUnavailableView("Video Preview", systemImage: "film")
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(12)
             .dropDestination(for: URL.self) { urls, _ in
-                guard let url = urls.first, url.isFileURL, ["mp4", "mov"].contains(url.pathExtension.lowercased()) else { return false }
+                guard let url = urls.first(where: SourceDropZone.Kind.video.accepts) else { return false }
                 selectSource(url)
                 return true
             }
             Divider()
             Form {
                 Section("Source") {
-                    Button(source?.lastPathComponent ?? "Choose Video…", action: chooseSource)
-                        .lineLimit(1)
+                    SourceDropZone(kind: .video, browseTitle: "Choose video", selection: source) { urls in
+                        if let url = urls.first { selectSource(url) }
+                    }
                     if let details { Text(details).foregroundStyle(.secondary) }
                 }
                 Section("Processing") {
@@ -255,12 +250,6 @@ struct VideoWorkspace: View {
         source = url
         destination = nil
         showProcessed = false
-    }
-
-    private func chooseSource() {
-        if let url = StudioPanels.choose("Choose Video", directories: false, files: true, types: [.mpeg4Movie, .quickTimeMovie]).first {
-            selectSource(url)
-        }
     }
 
     private func chooseDestination() {

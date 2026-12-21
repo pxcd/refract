@@ -8,7 +8,7 @@ from itertools import accumulate
 from pathlib import Path
 
 
-def inspect_video(path, *, max_pixels=1280 * 720, max_frames=60 * 120, allow_nonsquare=False):
+def inspect_video(path, *, max_pixels=1280 * 720, max_frames=60 * 120, allow_nonsquare=False, max_dimensions=None):
     import av
 
     path = Path(path)
@@ -26,6 +26,12 @@ def inspect_video(path, *, max_pixels=1280 * 720, max_frames=60 * 120, allow_non
         video = container.streams.video[0]
         audio = container.streams.audio[0] if container.streams.audio else None
         width, height = video.width, video.height
+        if max_dimensions is not None:
+            long_limit, short_limit = max_dimensions
+            if max(width, height) > long_limit or min(width, height) > short_limit:
+                raise ValueError(f"The selected scale requires a source within {long_limit}×{short_limit} "
+                                 f"or {short_limit}×{long_limit}. Choose a lower scale.")
+            max_pixels = long_limit * short_limit
         rate = video.average_rate
         if not rate or not 1 <= rate <= 60 or width * height > max_pixels or min(width, height) < 16:
             raise ValueError("Video dimensions or frame rate exceed the supported limits.")
@@ -226,16 +232,18 @@ def upscale_metalfx(request, progress):
     if request["modelVariant"] != "metalfx" or output.exists() or scale not in (2, 4):
         raise ValueError("MetalFX requires 2× or 4× scale and a new MP4 destination.")
     progress("Checking source video", 0)
-    dimensions, rate, frames, audio = inspect_video(audio_source, allow_nonsquare=True)
+    output_limits = (3840, 2160)
+    dimensions, rate, frames, audio = inspect_video(
+        audio_source, allow_nonsquare=True, max_dimensions=tuple(side // scale for side in output_limits)
+    )
     target = tuple(side * scale for side in dimensions)
-    if max(target) > 3840 or min(target) > 2160:
-        raise ValueError("MetalFX output must fit within 3840×2160 or 2160×3840. Try a lower scale.")
     config = {"pipeline": ["scale"], "scale": {"processor": "metalfx", "scale": scale}}
     try:
         progress("Upscaling with Apple MetalFX", 0)
         process_file(config, source, output, frames, progress, quality=0.65)
         progress("Verifying MP4 timing and audio", None)
-        finish_video(audio_source, output, target, rate, frames, audio, max_pixels=3840 * 2160)
+        finish_video(audio_source, output, target, rate, frames, audio,
+                     max_pixels=output_limits[0] * output_limits[1])
     except BaseException:
         output.unlink(missing_ok=True)
         raise

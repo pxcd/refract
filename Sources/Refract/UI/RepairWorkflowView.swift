@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct RepairWorkflowDraft {
     var source: URL?
@@ -62,17 +61,14 @@ struct RepairWorkflowView: View {
                         }
                         .disabled(busy)
                     }
-                    Button("Choose Source Image…") {
-                        if let url = StudioPanels.choose("Choose source image", types: [.image]).first {
+                    SourceDropZone(kind: .image, browseTitle: "Choose source image", selection: draft.source) { urls in
+                        if let url = urls.first {
                             draft.source = url
                             draft.repairID = nil
                             showUpscaled = false
                         }
                     }
                     .disabled(busy)
-                    if let source = draft.source {
-                        Text(source.lastPathComponent).lineLimit(1).truncationMode(.middle)
-                    }
                     TextField("Repair instruction", text: $draft.prompt, axis: .vertical)
                         .lineLimit(3...6)
                     Button("Repair Image") {
