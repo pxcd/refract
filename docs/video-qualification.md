@@ -64,6 +64,6 @@ The RelayVSR Swift port, RelayVSR weights, Wan base model, and original ByteDanc
 
 The MLX-Gen wheel carries its MIT terms. SeedVR2 writes H.264 through the pinned PyAV wheel's FFmpeg/libx264 encoder. RelayVSR writes HEVC through macOS video frameworks. The bundled FFmpeg codec libraries, source obligations, and codec patent terms require distribution review before shipping the binary to others or using it for commercial fulfillment. [FFmpeg licensing guidance](https://www.ffmpeg.org/legal.html)
 
-Raw local check logs, fixture hashes, and output probes are retained under `.opencode/evidence/local-video-restoration/`. Packaged app identity is recorded in `build/provenance.json`.
+Raw local check logs, fixture hashes, and output probes are retained in the maintainer’s local evidence directory. Packaged app identity is recorded in `build/provenance.json`.
 
 The signed delivery build passed 45 automated tests, the packaged SDXL-to-SeedVR2 batch, and standalone packaged enhancement. Both video backends completed from the CLI and passed cancellation and scratch-cleanup checks. After inference, strict signature verification and both runtime-tree checks passed. The interactive desktop acceptance and hosted CI run remain pending.

@@ -1,8 +1,5 @@
-# scaffold-v4.3.8 project instructions
+# Refract
 
-Working defaults are provided by `.opencode/BASELINE.md` and orchestration by
-`.opencode/WORKFLOW.md`; OpenCode loads both through the scaffold configuration.
+Refract is a native macOS app and CLI for local image and video processing. Use Apple silicon and the macOS 27 SDK for builds. Run the Swift suite with `swift test --disable-sandbox`. See the README for runtime setup and app packaging.
 
-Add project-specific commands, constraints or acceptance rules here when useful.
-No setup session or readiness marker is required. Custom instructions in this file
-are project-owned and preserved by scaffold updates.
+When authorized to ship, push a feature branch and open a PR to `main`. Require passing CI and a fresh, independent Codex subagent review of the final commit before merging through GitHub. Synchronize local `main` after the remote merge.
