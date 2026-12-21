@@ -243,7 +243,7 @@ struct ModelManagerView: View {
             .fixedSize(horizontal: false, vertical: true)
             Spacer()
             if let model = item.model {
-                Text(model.id == BundledBasicVSR.id ? "Bundled" : (model.managed ? "Installed" : "Linked"))
+                Text(model.id.hasPrefix("builtin:") ? "Bundled" : (model.managed ? "Installed" : "Linked"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize()

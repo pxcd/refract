@@ -61,9 +61,9 @@ refract="$PWD/build/Refract.app/Contents/MacOS/Refract"
   --prompt 'A red enamel coffee pot on an oak table' --seed 42 --count 2
 "$refract" --cli video --operation restore --model "$seedvr2_id" \
   --input ./source.mp4 --output ./restored.mp4
-"$refract" --cli video --operation restore-upscale --model "$seedvr2_id" --scale 2 \
+"$refract" --cli video --operation restore-upscale --scale 2 \
   --input ./source.mp4 --output ./restored-2x.mp4
-"$refract" --cli video --operation upscale --model "$relayvsr_id" --scale 4 \
+"$refract" --cli video --operation upscale --scale 4 \
   --input ./source.mp4 --output ./upscaled.mp4
 ```
 
@@ -71,9 +71,11 @@ These commands run without a window using the bundled worker and a read-only vie
 
 ## Video
 
-Open **Video**, select or drop an MP4 or MOV, and choose **Restore only** or **Restore and upscale**. Both default to BasicVSR++ 1× with the bundled NTIRE compressed-video `decompress_track1` checkpoint. Choose SeedVR2 3B or SwiftVR in **Restore model** to use a separately installed alternative. The combined job runs RelayVSR BF16 at 2× or 4× after restoration and exports one MP4. Choose a new destination, then queue the job. Select a finished job to switch between original and processed playback or reveal the export in Finder. For a combined CLI job, install RelayVSR. Omit `--model` to use BasicVSR++, or pass a restoration model ID to override it.
+Open **Video**, select or drop an MP4 or MOV, and choose **Restore**, **Upscale**, or **Restore + Upscale**. Restore defaults to BasicVSR++ 1× with the bundled NTIRE compressed-video `decompress_track1` checkpoint. Choose SeedVR2 3B or SwiftVR in **Restore model** to use a separately installed alternative. **Upscale** runs Apple MetalFX by default at 2× or 4×. RelayVSR BF16 is available for compatible sources. **Restore + Upscale** runs the selected restorer first, then the selected upscaler, and exports one MP4. Choose a new destination, then queue the job. Select a finished job to switch between original and processed playback or reveal the export in Finder. The CLI uses the same model defaults. Pass `--upscale-model ID` to override the upscaler for a combined job.
 
-The video routes accept progressive SDR video with constant frame timing, one video track, and up to one AAC audio track. Restore only preserves the source pixel aspect ratio. RelayVSR upscaling requires a 1:1 pixel aspect ratio. Imports are capped at 120 seconds, 60 fps, and 1 GiB. SeedVR2 uses dimensions divisible by 16 and checks the available memory before loading the model. RelayVSR fits the output inside 1920×1080 or its portrait equivalent. Refract verifies frame count, timing, dimensions, and audio span before publishing. See [Video qualification](docs/video-qualification.md) for measured results and the codec and model terms.
+The video routes accept progressive SDR video with constant frame timing, one video track, and up to one AAC audio track. **Restore** preserves the source pixel aspect ratio. RelayVSR upscaling requires a 1:1 pixel aspect ratio. Imports are capped at 120 seconds, 60 fps, and 1 GiB. SeedVR2 uses dimensions divisible by 16 and checks the available memory before loading the model. RelayVSR fits the output inside 1920×1080 or its portrait equivalent. Refract verifies frame count, timing, dimensions, and audio span before publishing. See [Video qualification](docs/video-qualification.md) for measured results and the codec and model terms.
+
+The Video workspace adds `-restore`, `-upscale`, or `-restore-upscale` to the chosen filename. If the name is taken, it picks the next free numbered filename, such as `Match-upscale (1).mp4`.
 
 ## Runtime and licenses
 

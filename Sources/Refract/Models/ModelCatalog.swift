@@ -17,6 +17,21 @@ struct StudioModel: Codable, Identifiable, Hashable, Sendable {
     let managed: Bool
 }
 
+enum BundledMetalFX {
+    static let id = "builtin:metalfx"
+    static let variant = "metalfx"
+    static let name = "Apple MetalFX"
+
+    static func model(in resources: URL?) -> StudioModel? {
+        guard let resources else { return nil }
+        let runtime = resources.appendingPathComponent("BasicVSR")
+        guard FileManager.default.isExecutableFile(atPath: runtime.appendingPathComponent("bin/python3.15").path)
+        else { return nil }
+        return StudioModel(id: id, name: name, kind: .video, path: runtime.path, variant: variant,
+                           configPath: nil, precision: "MetalFX", license: "macOS", bytes: 0, managed: true)
+    }
+}
+
 enum BundledBasicVSR {
     static let id = "builtin:basicvsrpp-decompress-track1"
     static let variant = "basicvsrpp-track1"

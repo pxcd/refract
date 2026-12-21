@@ -192,14 +192,17 @@ enum VideoOperation: String, CaseIterable, Identifiable, Codable {
     var id: Self { self }
     var title: String {
         switch self {
-        case .restore: "Restore only"
+        case .restore: "Restore"
         case .upscale: "Upscale"
-        case .restoreUpscale: "Restore and upscale"
+        case .restoreUpscale: "Restore + Upscale"
         }
     }
+    var restores: Bool { self != .upscale }
+    var upscales: Bool { self != .restore }
     var variant: String { self == .upscale ? "relayvsr-bf16" : BundledBasicVSR.variant }
     func supportsModel(_ candidate: String) -> Bool {
-        candidate == variant || (self != .upscale && ["seedvr2-3b", "swiftvr"].contains(candidate))
+        if self == .upscale { return candidate == variant || candidate == BundledMetalFX.variant }
+        return candidate == variant || ["seedvr2-3b", "swiftvr"].contains(candidate)
     }
     var scales: [Int] { self == .restore ? [1] : [2, 4] }
     var defaultScale: Int {

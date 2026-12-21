@@ -30,6 +30,38 @@ private func writeImage(_ destination: URL, width: Int, height: Int) throws {
 }
 
 final class StudioTests: XCTestCase {
+    @MainActor func testVideoDestinationLabelsTheOperationAndSkipsOccupiedNames() throws {
+        let root = try temporary()
+        let runtime = root.appendingPathComponent("BasicVSR")
+        let python = runtime.appendingPathComponent("bin/python3.15")
+        let fm = FileManager.default
+        try fm.createDirectory(at: python.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: python)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: python.path)
+        try Data().write(to: runtime.appendingPathComponent(BundledBasicVSR.checkpoint.path))
+        let catalog = ModelStore(directory: root, resources: root)
+        let studio = StudioStore(models: catalog, worker: TestClient(), directory: nil, defaults: isolatedDefaults())
+        defer { studio.shutdown() }
+
+        let source = root.appendingPathComponent("Match.mp4")
+        let original = Data([1])
+        try original.write(to: source)
+        let existing = root.appendingPathComponent("Match-restore.mp4")
+        try original.write(to: existing)
+        try original.write(to: root.appendingPathComponent("Match-restore (1).mp4.json"))
+        let pending = studio.availableVideoDestination(source, operation: .restore)
+        XCTAssertEqual(pending.lastPathComponent, "Match-restore (2).mp4")
+        _ = try studio.queueVideo(source, output: pending, operation: .restore, modelID: BundledBasicVSR.id, scale: 1)
+        XCTAssertEqual(studio.availableVideoDestination(pending, operation: .restore).lastPathComponent,
+                       "Match-restore (3).mp4")
+        XCTAssertEqual(studio.availableVideoDestination(pending, operation: .upscale).lastPathComponent,
+                       "Match-upscale.mp4")
+        XCTAssertEqual(studio.availableVideoDestination(root.appendingPathComponent("My edit.mp4"),
+                                                       operation: .restoreUpscale).lastPathComponent,
+                       "My edit-restore-upscale.mp4")
+        XCTAssertEqual(try Data(contentsOf: existing), original)
+    }
+
     private func temporary() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)

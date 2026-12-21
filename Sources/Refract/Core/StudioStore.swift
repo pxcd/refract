@@ -304,12 +304,46 @@ final class StudioStore: ObservableObject {
         try await queueEnhancement(urls, draft: enhancementDraft(model: selected(modelID, .enhancement)))
     }
 
-    func queueVideo(_ source: URL, output: URL, operation: VideoOperation, modelID: String, scale: Int) throws -> UUID {
+    func availableVideoDestination(_ proposed: URL, operation: VideoOperation) -> URL {
+        let fm = FileManager.default
+        let directory = proposed.deletingLastPathComponent()
+        let stem = proposed.deletingPathExtension().lastPathComponent
+        let unnumbered = stem.replacingOccurrences(of: #" \([0-9]+\)$"#, with: "", options: .regularExpression)
+        let existingSuffix = VideoOperation.allCases.map { "-\($0.rawValue)" }
+            .filter { unnumbered.count > $0.count && unnumbered.lowercased().hasSuffix($0) }
+            .max { $0.count < $1.count }
+        let base = existingSuffix.map { String(unnumbered.dropLast($0.count)) } ?? stem
+        let tagged = "\(base)-\(operation.rawValue)"
+        let reserved = Set(jobs.compactMap { job -> String? in
+            guard job.status == .pending || job.status == .running else { return nil }
+            return job.recipe.video?.output.resolvingSymlinksInPath().path.lowercased()
+        })
+
+        func occupied(_ url: URL) -> Bool {
+            fm.fileExists(atPath: url.path) || (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil
+        }
+
+        var output = directory.appendingPathComponent(tagged).appendingPathExtension("mp4")
+        var number = 1
+        while occupied(output) || occupied(output.appendingPathExtension("json"))
+                || reserved.contains(output.resolvingSymlinksInPath().path.lowercased()) {
+            output = directory.appendingPathComponent("\(tagged) (\(number))").appendingPathExtension("mp4")
+            number += 1
+        }
+        return output
+    }
+
+    func queueVideo(_ source: URL, output: URL, operation: VideoOperation, modelID: String, scale: Int,
+                    upscalerID: String? = nil) throws -> UUID {
         guard let model = models.models.first(where: { $0.id == modelID && operation.supportsModel($0.variant) }) else {
             throw StudioError("Choose an installed \(operation.title.lowercased()) model.")
         }
-        let upscaler = operation == .restoreUpscale ? models.models.first { $0.variant == VideoOperation.upscale.variant } : nil
-        if operation == .restoreUpscale && upscaler == nil { throw StudioError("Install RelayVSR BF16 to upscale restored videos.") }
+        let selectedUpscalerID = upscalerID ?? BundledMetalFX.id
+        let upscaler = operation == .restoreUpscale ? models.models.first { candidate in
+            VideoOperation.upscale.supportsModel(candidate.variant)
+                && candidate.id == selectedUpscalerID
+        } : nil
+        if operation == .restoreUpscale && upscaler == nil { throw StudioError("Choose an available upscaler.") }
         guard operation.scales.contains(scale),
               output.isFileURL, output.pathExtension.lowercased() == "mp4",
               source.standardizedFileURL != output.standardizedFileURL,
@@ -815,17 +849,18 @@ final class StudioStore: ObservableObject {
         let raw = scratch.appendingPathComponent("result.mp4")
         func render(_ snapshot: StudioModel, restoring: Bool, input: URL, output: URL) async throws {
             let model = try await resolveModel(snapshot)
-            guard let path = try await verifiedPaths(for: [model])[model.id] else {
+            let path = model.id == BundledMetalFX.id ? model.path : try await verifiedPaths(for: [model])[model.id]?.path
+            guard let path else {
                 throw StudioError("The verified video model is unavailable.")
             }
             try Task.checkCancellation()
             let scale = restoring ? 1 : video.scale
             let request = InferenceRequest(operation: restoring ? "video-restore" : "video-upscale",
-                                       modelID: model.id, modelPath: path.path, modelVariant: model.variant,
+                                       modelID: model.id, modelPath: path, modelVariant: model.variant,
                                        inputPath: input.path, outputPath: output.path, prompt: "", negativePrompt: "",
                                        width: scale, height: scale, steps: 1, guidance: 1, seed: 42,
                                        strength: 1, sampler: "", scheduler: "", loras: [], softness: 0,
-                                       videoUpscaleScale: restoring && video.upscaler != nil ? video.scale : nil,
+                                       videoUpscaleScale: restoring && video.upscaler?.variant == VideoOperation.upscale.variant ? video.scale : nil,
                                        videoAudioSource: !restoring && video.upscaler != nil ? source.path : nil)
             try await worker.render(request) { fraction, message in
                 let stage = video.upscaler == nil ? "" : (restoring ? "Restore · " : "Upscale · ")

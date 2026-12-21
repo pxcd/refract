@@ -11,7 +11,8 @@ enum RefractCLI {
 
     All commands accept --catalog-dir DIR to read a different Refract model index.
     Enhancement defaults to 1× and softness 0. Generation defaults to 832×1216, one output, and model-specific sampling.
-    Video restoration defaults to BasicVSR++ 1×. Upscale alone requires --model.
+    Video restoration defaults to BasicVSR++ 1×. Upscaling defaults to Apple MetalFX.
+    Pass --model to override the model for restore or upscale. Restore-upscale accepts --model and --upscale-model.
     """
 
     static func run(_ arguments: [String]) async -> Int32 {
@@ -57,7 +58,7 @@ enum RefractCLI {
         }
 
         if options.command == .video {
-            return try await executeVideo(options, modelID: options.values["--model"] ?? BundledBasicVSR.id, models: models)
+            return try await executeVideo(options, models: models)
         }
         let modelID = try options.required("--model")
         let kind: ModelKind = options.command == .enhance ? .enhancement : .generation
@@ -112,16 +113,18 @@ enum RefractCLI {
         throw StudioError("Refract lost the queued job.")
     }
 
-    private static func executeVideo(_ options: Options, modelID: String, models: ModelStore) async throws -> Int32 {
+    private static func executeVideo(_ options: Options, models: ModelStore) async throws -> Int32 {
         guard let operation = VideoOperation(rawValue: try options.required("--operation")) else {
             throw StudioError("Use --operation restore, restore-upscale, or upscale.")
         }
         let input = URL(fileURLWithPath: try options.required("--input")).standardizedFileURL
         let output = URL(fileURLWithPath: try options.required("--output")).standardizedFileURL
         let scale: Int = try options.number("--scale") ?? operation.defaultScale
+        let modelID = options.values["--model"] ?? (operation.restores ? BundledBasicVSR.id : BundledMetalFX.id)
         let studio = StudioStore(models: models, worker: WorkerClient(), directory: nil, defaults: nil)
         defer { studio.shutdown() }
-        let id = try studio.queueVideo(input, output: output, operation: operation, modelID: modelID, scale: scale)
+        let id = try studio.queueVideo(input, output: output, operation: operation, modelID: modelID, scale: scale,
+                                       upscalerID: options.values["--upscale-model"])
         var previous: VideoEvent?
         do {
             while let job = studio.jobs.first(where: { $0.id == id }) {
@@ -215,7 +218,7 @@ enum RefractCLI {
             case .models: return ["--catalog-dir"]
             case .enhance: return ["--catalog-dir", "--model", "--output", "--scale", "--softness"]
             case .generate: return ["--catalog-dir", "--model", "--output", "--prompt", "--width", "--height", "--count", "--seed", "--steps"]
-            case .video: return ["--catalog-dir", "--model", "--input", "--output", "--operation", "--scale"]
+            case .video: return ["--catalog-dir", "--model", "--input", "--output", "--operation", "--scale", "--upscale-model"]
             }
         }
     }
@@ -258,7 +261,9 @@ enum RefractCLI {
                 guard let operation = VideoOperation(rawValue: try required("--operation")) else {
                     throw StudioError("Use --operation restore, restore-upscale, or upscale.")
                 }
-                if operation == .upscale { _ = try required("--model") }
+                if operation != .restoreUpscale && values["--upscale-model"] != nil {
+                    throw StudioError("Use --upscale-model with restore-upscale.")
+                }
                 let scale: Int? = try number("--scale")
                 if let scale, !operation.scales.contains(scale) {
                     throw StudioError("Use scale 1 for restore only or 2 or 4 for workflows with upscaling.")

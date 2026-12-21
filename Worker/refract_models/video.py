@@ -30,7 +30,7 @@ def inspect_video(path, *, max_pixels=1280 * 720, max_frames=60 * 120, allow_non
         if not rate or not 1 <= rate <= 60 or width * height > max_pixels or min(width, height) < 16:
             raise ValueError("Video dimensions or frame rate exceed the supported limits.")
         if not allow_nonsquare and video.sample_aspect_ratio not in (None, Fraction(0), Fraction(1)):
-            raise ValueError("RelayVSR upscaling requires a 1:1 pixel aspect ratio. Use Restore only to preserve this clip's display proportions.")
+            raise ValueError("RelayVSR upscaling requires a 1:1 pixel aspect ratio. Use Restore to preserve this clip's display proportions.")
         if video.codec_context.color_trc not in (1, 2, 6, 13) or video.codec_context.color_primaries not in (1, 2, 5, 6):
             raise ValueError("This video color space is unsupported. Use SDR video.")
         if not video.duration or video.duration * video.time_base > 120:
@@ -216,7 +216,32 @@ def restore_swiftvr(model_path, source, output, dimensions, rate, frames, audio,
         raise
 
 
-def finish_video(source, output, dimensions, rate, frames, audio, *, tag_restoration=False):
+def upscale_metalfx(request, progress):
+    from .basicvsr import process_file
+
+    source = Path(request["inputPath"])
+    audio_source = Path(request.get("videoAudioSource") or source)
+    output = Path(request["outputPath"])
+    scale = request["width"]
+    if request["modelVariant"] != "metalfx" or output.exists() or scale not in (2, 4):
+        raise ValueError("MetalFX requires 2× or 4× scale and a new MP4 destination.")
+    progress("Checking source video", 0)
+    dimensions, rate, frames, audio = inspect_video(audio_source, allow_nonsquare=True)
+    target = tuple(side * scale for side in dimensions)
+    if max(target) > 3840 or min(target) > 2160:
+        raise ValueError("MetalFX output must fit within 3840×2160 or 2160×3840. Try a lower scale.")
+    config = {"pipeline": ["scale"], "scale": {"processor": "metalfx", "scale": scale}}
+    try:
+        progress("Upscaling with Apple MetalFX", 0)
+        process_file(config, source, output, frames, progress, quality=0.65)
+        progress("Verifying MP4 timing and audio", None)
+        finish_video(audio_source, output, target, rate, frames, audio, max_pixels=3840 * 2160)
+    except BaseException:
+        output.unlink(missing_ok=True)
+        raise
+
+
+def finish_video(source, output, dimensions, rate, frames, audio, *, tag_restoration=False, max_pixels=1920 * 1080):
     import av
 
     with av.open(str(source), format="mov") as original:
@@ -255,17 +280,17 @@ def finish_video(source, output, dimensions, rate, frames, audio, *, tag_restora
                         tracks.append(packets(original, audio_in, audio_out))
                     for packet in merge(*tracks, key=lambda packet: packet.dts * packet.time_base):
                         target.mux(packet)
-            check_output(remuxed, dimensions, rate, frames, audio, aspect=aspect)
+            check_output(remuxed, dimensions, rate, frames, audio, aspect=aspect, max_pixels=max_pixels)
             remuxed.replace(output)
         finally:
             remuxed.unlink(missing_ok=True)
     else:
-        check_output(output, dimensions, rate, frames, audio, aspect=aspect)
+        check_output(output, dimensions, rate, frames, audio, aspect=aspect, max_pixels=max_pixels)
 
 
-def check_output(output, dimensions, rate, frames, audio, *, aspect=Fraction(1)):
+def check_output(output, dimensions, rate, frames, audio, *, aspect=Fraction(1), max_pixels=1920 * 1080):
     result_dimensions, result_rate, result_frames, result_audio = inspect_video(
-        output, max_pixels=1920 * 1080, allow_nonsquare=aspect != 1
+        output, max_pixels=max_pixels, allow_nonsquare=aspect != 1
     )
     if aspect != 1:
         import av
@@ -283,7 +308,7 @@ def check_output(output, dimensions, rate, frames, audio, *, aspect=Fraction(1))
 
 def check_upscale(request, *, output):
     source = Path((request.get("videoAudioSource") if output else None) or request["inputPath"])
-    dimensions, rate, frames, audio = inspect_video(source, max_pixels=1920 * 1080 // 16)
+    dimensions, rate, frames, audio = inspect_video(source)
     if request["modelVariant"] != "relayvsr-bf16":
         raise ValueError("Video upscaling requires RelayVSR BF16.")
     target = relay_target(dimensions, request["width"])

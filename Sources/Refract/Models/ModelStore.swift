@@ -17,7 +17,8 @@ final class ModelStore: ObservableObject {
     }
     private let trash: (URL) throws -> URL?
     private let index: URL
-    private let bundledVideoModel: StudioModel?
+    private static let bundledIDs = [BundledBasicVSR.id, BundledMetalFX.id]
+    private let bundledVideoModels: [StudioModel]
     private var dismissedPaths: Set<String>
     private let fm = FileManager.default
     private struct Transfer {
@@ -46,9 +47,9 @@ final class ModelStore: ObservableObject {
             state = defaults
             readError = "Cannot read the model catalog at \(index.path). Restore the file before making changes: \(error.localizedDescription)"
         }
-        let bundledVideoModel = BundledBasicVSR.model(in: resources)
-        self.bundledVideoModel = bundledVideoModel
-        models = [bundledVideoModel].compactMap { $0 } + state.models.filter { $0.id != BundledBasicVSR.id }
+        let bundled = [BundledBasicVSR.model(in: resources), BundledMetalFX.model(in: resources)].compactMap { $0 }
+        bundledVideoModels = bundled
+        models = bundled + state.models.filter { !Self.bundledIDs.contains($0.id) }
         modelDirectory = state.modelDirectory
         dismissedPaths = state.dismissedPaths
         notice = readError
@@ -70,8 +71,7 @@ final class ModelStore: ObservableObject {
         }
         try change(&state)
         try JSONEncoder().encode(state).write(to: directory.url.appendingPathComponent(index.lastPathComponent), options: .atomic)
-        models = state.models.filter { $0.id != BundledBasicVSR.id }
-        if let bundledVideoModel { models.insert(bundledVideoModel, at: 0) }
+        models = bundledVideoModels + state.models.filter { !Self.bundledIDs.contains($0.id) }
         modelDirectory = state.modelDirectory
         dismissedPaths = state.dismissedPaths
         readError = nil
@@ -127,8 +127,12 @@ final class ModelStore: ObservableObject {
 
     /// A relink is accepted only when the newly registered file matches the snapshot identity.
     func resolve(_ snapshot: StudioModel) async throws -> StudioModel {
-        if snapshot.id == BundledBasicVSR.id && bundledVideoModel == nil {
-            throw ModelError("The bundled BasicVSR++ model is unavailable. Open the packaged Refract app.")
+        if Self.bundledIDs.contains(snapshot.id) {
+            guard let bundled = bundledVideoModels.first(where: { $0.id == snapshot.id }) else {
+                throw ModelError("The bundled video processor is unavailable. Open the packaged Refract app.")
+            }
+            if bundled.id != BundledMetalFX.id { try await verify(bundled) }
+            return bundled
         }
         let current = models.first { $0.id == snapshot.id && $0.kind == snapshot.kind } ?? snapshot
         try await verify(current)

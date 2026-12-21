@@ -61,7 +61,7 @@ final class WorkerClient: InferenceClient {
     private var recentError = ""
 
     func render(_ request: InferenceRequest, progress: @escaping (Double?, String) -> Void) async throws {
-        if request.operation == "video-upscale" {
+        if request.operation == "video-upscale" && request.modelVariant == VideoOperation.upscale.variant {
             try await upscaleVideo(request, progress: progress)
             return
         }
@@ -73,8 +73,9 @@ final class WorkerClient: InferenceClient {
             stop()
             await exiting?.value
             try Task.checkCancellation()
-            let basicVSR = request.operation == "video-restore" && request.modelVariant == BundledBasicVSR.variant
-            try start(videoScratch: videoScratch, basicVSR: basicVSR)
+            let usesKino = (request.operation == "video-restore" && request.modelVariant == BundledBasicVSR.variant)
+                || (request.operation == "video-upscale" && request.modelVariant == BundledMetalFX.variant)
+            try start(videoScratch: videoScratch, usesKino: usesKino)
             route = newRoute
             uniformSize = (request.width,request.height)
         } else if let size = uniformSize, size != (request.width,request.height) {
@@ -185,9 +186,9 @@ final class WorkerClient: InferenceClient {
         ]
     }
 
-    private func start(videoScratch: URL?, basicVSR: Bool) throws {
+    private func start(videoScratch: URL?, usesKino: Bool) throws {
         guard let resources else { throw StudioError("The app resources are unavailable.") }
-        let python = basicVSR ? resources.appendingPathComponent("BasicVSR/bin/python3.15")
+        let python = usesKino ? resources.appendingPathComponent("BasicVSR/bin/python3.15")
             : resources.appendingPathComponent(runtime?.directory ?? "runtime").appendingPathComponent("bin/python3.12")
         let script = resources.appendingPathComponent("Worker/worker.py")
         guard FileManager.default.isExecutableFile(atPath: python.path),

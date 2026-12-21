@@ -43,6 +43,13 @@ class Worker:
             restore_video(request, lambda message, fraction: emit("progress", message=message, fraction=fraction))
             emit("done", path=request["outputPath"])
             return
+        if operation == "video-upscale":
+            from refract_models.video import upscale_metalfx
+
+            self.clear()
+            upscale_metalfx(request, lambda message, fraction: emit("progress", message=message, fraction=fraction))
+            emit("done", path=request["outputPath"])
+            return
         if operation in ("video-upscale-preflight", "video-upscale-verify"):
             from refract_models.video import check_upscale
 
