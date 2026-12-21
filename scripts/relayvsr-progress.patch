@@ -1,0 +1,21 @@
+--- a/Sources/Smoke/Engine.swift
++++ b/Sources/Smoke/Engine.swift
+@@ -44,8 +44,16 @@
+     MLX.Memory.clearCache()
+     let floor = physFootprint().current
+     let (r, t) = try await timedAsync {
+-        try await engine.run(VideoUpscaleRequest(video: Video(format: fmt(args[1]), data: input), scale: scale),
+-                             package: id)
++        try await RunProgress.$sink.withValue({ report in
++            guard report.phase == .upsample, let frames = report.step, let total = report.totalSteps,
++                  total > 0, (0...total).contains(frames) else { return }
++            let fraction = Double(frames) / Double(total)
++            let event = #"{"type":"progress","message":"Frame \#(frames) of \#(total)","fraction":\#(fraction)}"#
++            FileHandle.standardOutput.write(Data((event + "\n").utf8))
++        }) {
++            try await engine.run(VideoUpscaleRequest(video: Video(format: fmt(args[1]), data: input), scale: scale),
++                                 package: id)
++        }
+     }
+     let peak = physFootprint().peak
+     guard let resp = r as? VideoUpscaleResponse else { throw SmokeError("bad response") }

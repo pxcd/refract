@@ -17,6 +17,7 @@ private func writeImage(_ destination: URL, width: Int, height: Int) throws {
     var failAt: Int?
     var reportedFraction: Double? = 0.7
     var onRender: ((InferenceRequest) throws -> Void)?
+    var onStop: (() -> Void)?
     func render(_ request: InferenceRequest, progress: @escaping (Double?, String) -> Void) async throws {
         requests.append(request)
         try onRender?(request)
@@ -25,10 +26,42 @@ private func writeImage(_ destination: URL, width: Int, height: Int) throws {
         progress(reportedFraction, "Rendering")
         try writeImage(URL(fileURLWithPath: request.outputPath), width: request.width, height: request.height)
     }
-    func stop() {}
+    func stop() { onStop?() }
 }
 
 final class StudioTests: XCTestCase {
+    @MainActor func testVideoDestinationLabelsTheOperationAndSkipsOccupiedNames() throws {
+        let root = try temporary()
+        let runtime = root.appendingPathComponent("BasicVSR")
+        let python = runtime.appendingPathComponent("bin/python3.15")
+        let fm = FileManager.default
+        try fm.createDirectory(at: python.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data().write(to: python)
+        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: python.path)
+        try Data().write(to: runtime.appendingPathComponent(BundledBasicVSR.checkpoint.path))
+        let catalog = ModelStore(directory: root, resources: root)
+        let studio = StudioStore(models: catalog, worker: TestClient(), directory: nil, defaults: isolatedDefaults())
+        defer { studio.shutdown() }
+
+        let source = root.appendingPathComponent("Match.mp4")
+        let original = Data([1])
+        try original.write(to: source)
+        let existing = root.appendingPathComponent("Match-restore.mp4")
+        try original.write(to: existing)
+        try original.write(to: root.appendingPathComponent("Match-restore (1).mp4.json"))
+        let pending = studio.availableVideoDestination(source, operation: .restore)
+        XCTAssertEqual(pending.lastPathComponent, "Match-restore (2).mp4")
+        _ = try studio.queueVideo(source, output: pending, operation: .restore, modelID: BundledBasicVSR.id, scale: 1)
+        XCTAssertEqual(studio.availableVideoDestination(pending, operation: .restore).lastPathComponent,
+                       "Match-restore (3).mp4")
+        XCTAssertEqual(studio.availableVideoDestination(pending, operation: .upscale).lastPathComponent,
+                       "Match-upscale.mp4")
+        XCTAssertEqual(studio.availableVideoDestination(root.appendingPathComponent("My edit.mp4"),
+                                                       operation: .restoreUpscale).lastPathComponent,
+                       "My edit-restore-upscale.mp4")
+        XCTAssertEqual(try Data(contentsOf: existing), original)
+    }
+
     private func temporary() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -56,6 +89,173 @@ final class StudioTests: XCTestCase {
         data.append(Data(count:bytes))
         try data.write(to:url)
         return url
+    }
+
+    @MainActor func testWorkflowSaveAndReopen() async throws {
+        let root = try temporary(), models = ModelStore(directory: root)
+        let defaults = isolatedDefaults()
+        let store = StudioStore(models: models, worker: TestClient(), directory: root, defaults: defaults)
+        XCTAssertTrue(store.workflows.isEmpty)
+        XCTAssertNil(store.notice)
+
+        var workflow = PipelineWorkflow(name: "  Poster  ", generationModelID: "gen-model", enhancementModelID: "enh-model")
+        workflow.generation.prompt = "A poster"
+        workflow.generation.width = 128
+        workflow.generation.height = 128
+        workflow.enhancement.scale = 3.0
+        try store.saveWorkflow(workflow)
+        XCTAssertEqual(store.workflows.count, 1)
+        XCTAssertEqual(store.workflows.first?.name, "Poster")
+        let id = try XCTUnwrap(store.workflows.first?.id)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("workflows.json").path))
+
+        var renamed = workflow
+        renamed.id = id
+        renamed.name = "Poster v2"
+        renamed.generation.prompt = "A revised poster"
+        renamed.enhancement.softness = 0.25
+        try store.saveWorkflow(renamed)
+        XCTAssertEqual(store.workflows.count, 1)
+        XCTAssertEqual(store.workflows.first?.id, id)
+        XCTAssertEqual(store.workflows.first?.name, "Poster v2")
+        XCTAssertEqual(store.workflows.first?.generation.prompt, "A revised poster")
+        XCTAssertEqual(store.workflows.first?.enhancement.scale, 3.0)
+        XCTAssertEqual(store.workflows.first?.enhancement.softness, 0.25)
+
+        let reopened = StudioStore(models: models, worker: TestClient(), directory: root, defaults: defaults)
+        XCTAssertEqual(reopened.workflows.count, 1)
+        XCTAssertEqual(reopened.workflows.first?.id, id)
+        XCTAssertEqual(reopened.workflows.first?.name, "Poster v2")
+        XCTAssertEqual(reopened.workflows.first?.generationModelID, "gen-model")
+        XCTAssertEqual(reopened.workflows.first?.enhancementModelID, "enh-model")
+        XCTAssertEqual(reopened.workflows.first?.generation.prompt, "A revised poster")
+        XCTAssertEqual(reopened.workflows.first?.generation.width, 128)
+        XCTAssertEqual(reopened.workflows.first?.enhancement.scale, 3.0)
+        XCTAssertEqual(reopened.workflows.first?.enhancement.softness, 0.25)
+        XCTAssertNil(reopened.notice)
+    }
+
+    @MainActor private func workflowFixture(profile: GenerationProfile = .sdxl) throws -> (URL, StudioStore, TestClient, PipelineWorkflow) {
+        struct Index: Encodable {
+            let models: [StudioModel]
+            let modelDirectory: URL
+            let dismissedPaths: Set<String> = []
+        }
+        let root = try temporary()
+        let models = [
+            StudioModel(id: "generation-fixture", name: "Fixture generator", kind: .generation, path: root.path,
+                        variant: profile.rawValue, configPath: nil, precision: "", license: "", bytes: 0, managed: false),
+            StudioModel(id: "enhancement-fixture", name: "Fixture enhancer", kind: .enhancement, path: root.path,
+                        variant: "seedvr2-3b", configPath: nil, precision: "", license: "", bytes: 0, managed: false),
+        ]
+        try JSONEncoder().encode(Index(models: models, modelDirectory: root))
+            .write(to: root.appendingPathComponent("model-index.json"))
+        let client = TestClient()
+        let studio = workflowStore(root, client: client)
+        var workflow = PipelineWorkflow(name: "Fixture", generationModelID: models[0].id, enhancementModelID: models[1].id)
+        workflow.generation.prompt = "Fixture prompt"
+        workflow.generation.negativePrompt = "Fixture negative"
+        workflow.generation.width = 64
+        workflow.generation.height = 64
+        workflow.generation.seed = 28
+        workflow.generation.predictionType = "epsilon"
+        workflow.generation.zeroTerminalSNR = false
+        workflow.enhancement.scale = 2
+        workflow.enhancement.softness = 0.25
+        return (root, studio, client, workflow)
+    }
+
+    @MainActor private func workflowStore(_ root: URL, client: TestClient) -> StudioStore {
+        // Substitute model resolution and snapshots while running the real queue,
+        // image publication, settings validation and stage handoff.
+        let studio = StudioStore(models: ModelStore(directory: root), worker: client, directory: root,
+                                 defaults: isolatedDefaults(), resolveModel: { $0 }, snapshotModel: { _, directory in directory })
+        studio.outputDirectory = root.appendingPathComponent("outputs")
+        return studio
+    }
+
+    @MainActor func testWorkflowRunsGeneratedImageThroughEnhancement() async throws {
+        let (root, original, client, draft) = try workflowFixture()
+        try original.saveWorkflow(draft)
+        let studio = workflowStore(root, client: client)
+        let reopened = try XCTUnwrap(studio.workflows.first)
+        XCTAssertEqual(reopened, draft)
+        let id = try XCTUnwrap(studio.runWorkflow(reopened))
+        XCTAssertEqual(studio.jobs.map(\.id), [id])
+        try await wait(studio)
+
+        let finished = try XCTUnwrap(studio.jobs.first)
+        XCTAssertEqual(finished.status, .completed, finished.message)
+        XCTAssertEqual(client.requests.map(\.operation), ["generate", "enhance"])
+        XCTAssertEqual(client.requests.map(\.seed), [28, 28])
+        XCTAssertEqual(client.requests.first?.negativePrompt, "Fixture negative")
+        let result = try XCTUnwrap(finished.results.first)
+        XCTAssertEqual(client.requests.last?.inputPath, result.original.path)
+        XCTAssertEqual(client.requests.last?.width, 128)
+        XCTAssertEqual(client.requests.last?.height, 128)
+        XCTAssertEqual(client.requests.last?.softness, 0.25)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(result.enhanced).path))
+    }
+
+    @MainActor func testWorkflowDoesNotEnhanceAfterGenerationFailure() async throws {
+        let (_, studio, client, workflow) = try workflowFixture()
+        client.failAt = 1
+        let id = try XCTUnwrap(studio.runWorkflow(workflow))
+        try await wait(studio)
+        XCTAssertEqual(studio.jobs.first?.id, id)
+        XCTAssertEqual(studio.jobs.first?.status, .failed)
+        XCTAssertEqual(client.requests.map(\.operation), ["generate"])
+    }
+
+    @MainActor func testQwenRepairRequiresApprovalBeforeSeedVR2() async throws {
+        let (root, studio, client, workflow) = try workflowFixture(profile: .qwenEdit)
+        let source = root.appendingPathComponent("source.png")
+        try writeImage(source, width: 128, height: 96)
+        let repairID = try XCTUnwrap(studio.queueRepair(source: source, prompt: "Repair the glare.",
+                                                        modelID: workflow.generationModelID))
+        XCTAssertNil(studio.upscaleReviewedRepair(jobID: repairID, modelID: workflow.enhancementModelID, scale: 2))
+        try await wait(studio)
+        XCTAssertEqual(studio.jobs.count, 1)
+        let repair = try XCTUnwrap(studio.jobs.first)
+        XCTAssertEqual(repair.status, .completed)
+        XCTAssertEqual(repair.recipe.reference?.url, source)
+        XCTAssertEqual(client.requests.map(\.modelVariant), [GenerationProfile.qwenEdit.rawValue])
+        XCTAssertEqual(client.requests.first?.steps, 20)
+        let repairedImage = try XCTUnwrap(repair.results.first?.original)
+        XCTAssertNotNil(studio.upscaleReviewedRepair(jobID: repairID, modelID: workflow.enhancementModelID, scale: 2))
+        try await wait(studio)
+        XCTAssertEqual(client.requests.map(\.operation), ["generate", "enhance"])
+        XCTAssertEqual(client.requests.last?.inputPath, repairedImage.path)
+    }
+
+    @MainActor func testStandaloneEnhancementFailureShowsNotice() async throws {
+        let (root, studio, client, _) = try workflowFixture()
+        let input = root.appendingPathComponent("source.png")
+        try writeImage(input, width: 64, height: 64)
+        client.failAt = 1
+        studio.enhance([input])
+        let deadline = Date().addingTimeInterval(5)
+        while studio.jobs.isEmpty, Date() < deadline {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        try await wait(studio)
+        XCTAssertEqual(studio.jobs.first?.status, .failed)
+        XCTAssertEqual(studio.notice, "Intentional test interruption")
+    }
+
+    @MainActor func testWorkflowDoesNotEnhanceAfterGenerationCancellation() async throws {
+        let (_, studio, client, workflow) = try workflowFixture()
+        let drained = expectation(description: "Cancelled worker stopped")
+        client.onStop = { [weak client] in
+            client?.onStop = nil
+            drained.fulfill()
+        }
+        let id = try XCTUnwrap(studio.runWorkflow(workflow))
+        client.onRender = { [weak studio] _ in studio?.cancel(id) }
+        await fulfillment(of: [drained], timeout: 5)
+        try await wait(studio)
+        XCTAssertEqual(studio.jobs.first?.status, .cancelled)
+        XCTAssertEqual(client.requests.map(\.operation), ["generate"])
     }
 
     func testMLXProfilesApplyOnlySupportedGenerationSettings() {

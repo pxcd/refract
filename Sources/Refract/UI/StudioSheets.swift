@@ -20,7 +20,7 @@ struct QueueSheet: View {
             Divider()
             if studio.jobs.isEmpty {
                 ContentUnavailableView("Queue is empty", systemImage: "list.bullet.rectangle",
-                    description: Text("Generation and enhancement jobs appear here."))
+                    description: Text("Image and video jobs appear here."))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(studio.jobs) { job in
@@ -43,7 +43,7 @@ struct QueueSheet: View {
                                 else { ProgressView().progressViewStyle(.linear) }
                             }
                             HStack {
-                                if let model = job.recipe.generator ?? job.recipe.enhancer {
+                                if let model = job.recipe.generator ?? job.recipe.enhancer ?? job.recipe.video?.model {
                                     Text(model.name).font(.caption).foregroundStyle(.secondary)
                                 }
                                 Spacer()
@@ -110,6 +110,17 @@ struct StudioSettingsView: View {
                 }
                 if studio.exportFormat == .jpeg {
                     ValueSlider(label: "JPEG quality", value: $studio.jpegQuality, range: 0...1)
+                }
+            }
+            if !studio.runtimes.isEmpty {
+                Section("Inference") {
+                    Picker("Runtime version", selection: Binding(get: { studio.runtimeID }, set: studio.selectRuntime)) {
+                        ForEach(studio.runtimes) { runtime in
+                            Text(runtime.label).tag(runtime.id)
+                        }
+                    }
+                    .disabled(!studio.canSwitchRuntime)
+                    .help("Finish or cancel queued jobs before switching runtimes.")
                 }
             }
         }

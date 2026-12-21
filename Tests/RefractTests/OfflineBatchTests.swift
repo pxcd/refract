@@ -108,4 +108,51 @@ final class OfflineBatchTests: XCTestCase {
         guard let value else { throw XCTSkip("Set REFRACT_QA_RESOURCES and local model paths to run the hardware acceptance test.") }
         return value
     }
+
+    @MainActor func testPackagedKleinRepairReview() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let klein = try XCTUnwrapOrSkip(env["REFRACT_QA_KLEIN"])
+        let resources = try XCTUnwrap(env["REFRACT_QA_RESOURCES"])
+        let seedVR = try XCTUnwrap(env["REFRACT_QA_SEEDVR"])
+        let input = URL(fileURLWithPath: try XCTUnwrap(env["REFRACT_QA_INPUT"]))
+        let root = URL(fileURLWithPath: try XCTUnwrap(env["REFRACT_QA_OUTPUTS"]))
+        let models = ModelStore(directory: root)
+        let repairModel = try await models.importModel(at: URL(fileURLWithPath: klein), kind: .generation)
+        let upscaleModel = try await models.importModel(at: URL(fileURLWithPath: seedVR), kind: .enhancement)
+        let client = WorkerClient(resources: URL(fileURLWithPath: resources))
+        let studio = StudioStore(models: models, worker: client, directory: root, defaults: isolatedDefaults())
+        defer { studio.shutdown() }
+        studio.outputDirectory = root.appendingPathComponent("images")
+
+        func completed(_ id: UUID) async throws -> StudioJob {
+            let deadline = Date().addingTimeInterval(600)
+            while Date() < deadline {
+                let job = try XCTUnwrap(studio.jobs.first { $0.id == id })
+                if job.status == .completed { return job }
+                if job.status == .failed || job.status == .cancelled { throw StudioError(job.message) }
+                try await Task.sleep(nanoseconds: 300_000_000)
+            }
+            throw StudioError("Apple Silicon workflow test timed out.")
+        }
+
+        let repairID = try XCTUnwrap(studio.queueRepair(source: input, prompt: "Remove visible damage and preserve all faces and texture.",
+                                                       modelID: repairModel.id))
+        XCTAssertNil(studio.upscaleReviewedRepair(jobID: repairID, modelID: upscaleModel.id, scale: 2))
+        studio.notice = nil
+        let repair = try await completed(repairID)
+        XCTAssertEqual(studio.jobs.count, 1)
+        XCTAssertNil(repair.recipe.enhancer)
+        let repaired = try XCTUnwrap(repair.results.first?.original)
+        let upscaleID = try XCTUnwrap(studio.upscaleReviewedRepair(jobID: repairID, modelID: upscaleModel.id, scale: 2))
+        let upscale = try await completed(upscaleID)
+        XCTAssertEqual(upscale.recipe.approvedRepairJobID, repairID)
+        XCTAssertEqual(upscale.recipe.inputs.first?.url, repaired)
+        let final = try XCTUnwrap(upscale.results.first?.enhanced)
+        let repairedSize = try ImageFiles.dimensions(of: repaired)
+        let finalSize = try ImageFiles.dimensions(of: final)
+        XCTAssertEqual(finalSize.0, repairedSize.0 * 2)
+        XCTAssertEqual(finalSize.1, repairedSize.1 * 2)
+        XCTAssertNotEqual(client.runtimeIdentity, "development")
+        print("Repair \(repairedSize.0) × \(repairedSize.1), approved upscale \(finalSize.0) × \(finalSize.1)")
+    }
 }

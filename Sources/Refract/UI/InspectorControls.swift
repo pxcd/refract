@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 private struct ControlSection<Content: View>: View {
     let title: String
@@ -57,8 +56,12 @@ struct GenerationControls: View {
                 }
             }
         }
-        if profile.usesSDXLControls {
+        if profile.supportsReference {
             Section("Reference image") {
+                SourceDropZone(kind: .image, browseTitle: "Choose reference image") { urls in
+                    if let image = urls.first { setReference(image) }
+                }
+                .accessibilityHint("Switches to image-to-image generation")
                 if let reference = studio.generation.reference {
                     HStack {
                         ImageThumb(url: reference).frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 4))
@@ -67,26 +70,15 @@ struct GenerationControls: View {
                         Button { studio.generation.reference = nil } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.borderless).help("Remove reference")
                     }
-                    Toggle("Use Reference Resolution", isOn: Binding(
-                        get: { studio.generation.preserveReferenceSize == true },
-                        set: { studio.generation.preserveReferenceSize = $0 }
-                    ))
-                    .toggleStyle(.switch)
-                    ValueSlider(label: "Denoise strength", value: $studio.generation.strength, range: 0.01...1)
-                } else {
-                    Button {
-                        if let url = StudioPanels.choose("Choose reference image", types: [.image]).first { setReference(url) }
-                    } label: {
-                        Label("Add Image…", systemImage: "photo.badge.plus")
+                    if profile.usesSDXLControls {
+                        Toggle("Use Reference Resolution", isOn: Binding(
+                            get: { studio.generation.preserveReferenceSize == true },
+                            set: { studio.generation.preserveReferenceSize = $0 }
+                        ))
+                        .toggleStyle(.switch)
+                        ValueSlider(label: "Denoise strength", value: $studio.generation.strength, range: 0.01...1)
                     }
-                    .buttonStyle(.link)
-                    .accessibilityHint("Switches to image-to-image generation")
                 }
-            }
-            .dropDestination(for: URL.self) { urls, _ in
-                guard let first = urls.first, UTType(filenameExtension: first.pathExtension)?.conforms(to: .image) == true else { return false }
-                setReference(first)
-                return true
             }
             .task(id: studio.generation.reference) {
                 guard let url = studio.generation.reference else {
@@ -175,7 +167,7 @@ struct GenerationControls: View {
             if profile.supportsNegativePrompt {
                 ControlSection(title: "Negative prompt") {
                     TextField("Exclude from image", text: $studio.generation.negativePrompt, axis: .vertical)
-                        .textFieldStyle(.roundedBorder).lineLimit(2...5)
+                        .textFieldStyle(.roundedBorder).lineLimit(4...5)
                 }
             }
             if profile.usesSDXLControls {
@@ -247,36 +239,15 @@ struct GenerationControls: View {
 
 struct EnhancementControls: View {
     @EnvironmentObject private var studio: StudioStore
+    @EnvironmentObject private var models: ModelStore
     @Binding var inputs: [URL]
-    @State private var dropTargeted = false
 
     var body: some View {
         Section("Restoration model") {
             ModelPicker(title: "Restoration model", kind: .enhancement, id: $studio.activeEnhancementID, showsTitle: false)
         }
         Section("Source images") {
-            Button {
-                add(StudioPanels.choose("Add images or folders", directories: true, multiple: true, types: [.image]))
-            } label: {
-                VStack(spacing: 7) {
-                    Image(systemName: "square.and.arrow.down").font(.title2).foregroundStyle(.secondary)
-                    Text("Drop images or folders here").fontWeight(.medium)
-                    Text("Click to browse").font(.caption).foregroundStyle(.secondary)
-                }
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity)
-                .padding(12)
-                .background(dropTargeted ? Color.accentColor.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 8))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(dropTargeted ? Color.accentColor : Color.secondary.opacity(0.5),
-                                      style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Add images or folders")
-            .dropDestination(for: URL.self) { urls, _ in add(urls); return !urls.isEmpty } isTargeted: { dropTargeted = $0 }
+            SourceDropZone(kind: .imagesOrFolders, browseTitle: "Add images or folders", onSelect: add)
             ForEach(inputs, id: \.self) { input in
                 HStack {
                     Image(systemName: input.hasDirectoryPath ? "folder" : "photo").foregroundStyle(.secondary)
@@ -305,9 +276,11 @@ struct EnhancementControls: View {
                 .accessibilityLabel("Choose enhancement output folder")
             }
         }
-        Section("Input softness") {
-            ValueSlider(label: "Input softness", value: $studio.enhancement.softness, range: 0...1, showsLabel: false)
-                .help("Downsample the conditioning image to soften input detail before restoration.")
+        if models.models.first(where: { $0.id == studio.activeEnhancementID })?.variant != "diffbir-v2.1" {
+            Section("Input softness") {
+                ValueSlider(label: "Input softness", value: $studio.enhancement.softness, range: 0...1, showsLabel: false)
+                    .help("Downsample the conditioning image to soften input detail before restoration.")
+            }
         }
     }
 

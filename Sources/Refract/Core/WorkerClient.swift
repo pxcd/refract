@@ -1,14 +1,52 @@
 import Foundation
 
+struct WorkerRuntime: Equatable, Identifiable {
+    let id: String
+    let directory: String
+    let label: String
+    let identity: String
+
+    static let bundledID = "bundled"
+
+    static func available(in resources: URL?) -> [Self] {
+        guard let resources else { return [] }
+        func manifest(_ name: String) -> String? {
+            try? String(contentsOf: resources.appendingPathComponent(name), encoding: .utf8)
+        }
+        guard let identity = manifest("runtime-versions.txt"),
+              let version = identity.split(separator: "\n")
+                  .first(where: { $0.hasPrefix("mlx-gen==") })?.dropFirst("mlx-gen==".count),
+              version.split(separator: ".", omittingEmptySubsequences: false).count == 3,
+              version.split(separator: ".", omittingEmptySubsequences: false).allSatisfy({ Int($0) != nil })
+        else { return [] }
+        var available = [Self(id: bundledID, directory: "runtime",
+                              label: "MLX-Gen \(version) (Bundled)", identity: identity)]
+        if version != "0.40.1", let rollback = manifest("runtime-0.40.1-versions.txt"),
+           FileManager.default.isExecutableFile(atPath: resources.appendingPathComponent("runtime-0.40.1/bin/python3.12").path) {
+            available.append(Self(id: "0.40.1", directory: "runtime-0.40.1",
+                                  label: "MLX-Gen 0.40.1", identity: rollback))
+        }
+        return available
+    }
+}
+
 @MainActor
 final class WorkerClient: InferenceClient {
     private let resources: URL?
-    init(resources: URL? = Bundle.main.resourceURL) { self.resources = resources }
-    lazy var runtimeIdentity: String = {
-        guard let url = resources?.appendingPathComponent("runtime-versions.txt"),
-              let data = try? String(contentsOf: url, encoding: .utf8) else { return "development" }
-        return data
-    }()
+    let runtimes: [WorkerRuntime]
+    private(set) var runtime: WorkerRuntime?
+    init(resources: URL? = Bundle.main.resourceURL) {
+        self.resources = resources
+        runtimes = WorkerRuntime.available(in: resources)
+        runtime = runtimes.first
+    }
+    var runtimeIdentity: String { runtime?.identity ?? "development" }
+
+    func selectRuntime(_ id: String) {
+        guard let selected = runtimes.first(where: { $0.id == id }), selected != runtime else { return }
+        stop()
+        runtime = selected
+    }
     private var uniformSize: (Int,Int)?
     private(set) var measuredPeakBytes: UInt64?
     private(set) var processingSize: ModelImageSize?
@@ -23,12 +61,21 @@ final class WorkerClient: InferenceClient {
     private var recentError = ""
 
     func render(_ request: InferenceRequest, progress: @escaping (Double?, String) -> Void) async throws {
-        let newRoute = [request.operation, request.modelID ?? "", request.modelPath, request.modelVariant, request.configPath ?? ""]
+        if request.operation == "video-upscale" && request.modelVariant == VideoOperation.upscale.variant {
+            try await upscaleVideo(request, progress: progress)
+            return
+        }
+        let videoScratch = request.operation.hasPrefix("video-")
+            ? URL(fileURLWithPath: request.outputPath).deletingLastPathComponent() : nil
+        let newRoute = [request.operation, request.modelID ?? "", request.modelPath, request.modelVariant,
+                        request.configPath ?? "", videoScratch?.path ?? ""]
         if process?.isRunning != true || route != newRoute {
             stop()
             await exiting?.value
             try Task.checkCancellation()
-            try start()
+            let usesKino = (request.operation == "video-restore" && request.modelVariant == BundledBasicVSR.variant)
+                || (request.operation == "video-upscale" && request.modelVariant == BundledMetalFX.variant)
+            try start(videoScratch: videoScratch, usesKino: usesKino)
             route = newRoute
             uniformSize = (request.width,request.height)
         } else if let size = uniformSize, size != (request.width,request.height) {
@@ -50,6 +97,53 @@ final class WorkerClient: InferenceClient {
         }
     }
 
+    static var relayExecutable: URL? {
+        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("RelayVSR/relayvsr-smoke"),
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return nil }
+        return executable
+    }
+
+    private func upscaleVideo(_ request: InferenceRequest, progress: @escaping (Double?, String) -> Void) async throws {
+        guard let executable = Self.relayExecutable, let source = request.inputPath else {
+            throw StudioError("The verified RelayVSR helper is unavailable in this build.")
+        }
+        var validation = request
+        validation.operation = "video-upscale-preflight"
+        progress(nil, "Checking source video")
+        try await render(validation, progress: progress)
+        stop()
+        await exiting?.value
+        try Task.checkCancellation()
+        progress(nil, "Upscaling temporal frames with RelayVSR")
+        let helper = Process()
+        configureOffline(helper, executable: executable, arguments: [
+            "engine", source, request.outputPath, request.modelPath, "--scale", String(request.width), "--seed", String(request.seed)
+        ])
+        helper.environment = workerEnvironment(temporaryDirectory: URL(fileURLWithPath: request.outputPath).deletingLastPathComponent())
+        let stdout = Pipe()
+        helper.standardOutput = stdout
+        helper.standardError = FileHandle.nullDevice
+        let token = session
+        onProgress = progress
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            helper.terminationHandler = { child in
+                if child.terminationStatus == 0 { continuation.resume() }
+                else { continuation.resume(throwing: StudioError("RelayVSR failed to finish the video.")) }
+            }
+            do {
+                try helper.run()
+                process = helper
+                consume(stdout.fileHandleForReading, token: token, events: true, reportExit: false)
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+        try Task.checkCancellation()
+        validation.operation = "video-upscale-verify"
+        progress(nil, "Verifying MP4 timing and audio")
+        try await render(validation, progress: progress)
+    }
+
     func stop() {
         session = UUID()
         let child = process
@@ -67,27 +161,49 @@ final class WorkerClient: InferenceClient {
         route = []
     }
 
-    private func start() throws {
+    func waitForExit() async { await exiting?.value }
+
+    private func configureOffline(_ child: Process, executable: URL, arguments: [String]) {
+        child.executableURL = URL(fileURLWithPath: "/usr/bin/sandbox-exec")
+        child.arguments = [
+            "-p", "(version 1) (allow default) (deny network*)",
+            "/bin/sh", "-c", "ulimit -f 1048576 && exec \"$@\"", "refract-video", executable.path
+        ] + arguments
+    }
+
+    private func workerEnvironment(temporaryDirectory: URL) -> [String: String] {
+        [
+            "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+            "TMPDIR": temporaryDirectory.path,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "LANG": "en_US.UTF-8",
+            "HF_HUB_OFFLINE": "1",
+            "HF_HUB_DISABLE_TELEMETRY": "1",
+            "TRANSFORMERS_OFFLINE": "1",
+            // MLX-Gen's health and memory probes spawn Python without the worker's -B flag.
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "TOKENIZERS_PARALLELISM": "false"
+        ]
+    }
+
+    private func start(videoScratch: URL?, usesKino: Bool) throws {
         guard let resources else { throw StudioError("The app resources are unavailable.") }
-        let python = resources.appendingPathComponent("runtime/bin/python3.12")
+        let python = usesKino ? resources.appendingPathComponent("BasicVSR/bin/python3.15")
+            : resources.appendingPathComponent(runtime?.directory ?? "runtime").appendingPathComponent("bin/python3.12")
         let script = resources.appendingPathComponent("Worker/worker.py")
         guard FileManager.default.isExecutableFile(atPath: python.path),
               FileManager.default.fileExists(atPath: script.path) else {
             throw StudioError("Open the packaged Refract.app to use its private inference runtime.")
         }
         let child = Process()
-        child.executableURL = python
-        child.arguments = ["-I", "-B", "-u", script.path]
-        child.environment = [
-            "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
-            "TMPDIR": FileManager.default.temporaryDirectory.path,
-            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
-            "LANG": "en_US.UTF-8",
-            "HF_HUB_OFFLINE": "1",
-            "HF_HUB_DISABLE_TELEMETRY": "1",
-            "TRANSFORMERS_OFFLINE": "1",
-            "TOKENIZERS_PARALLELISM": "false"
-        ]
+        let arguments = ["-I", "-B", "-u", script.path]
+        if videoScratch != nil {
+            configureOffline(child, executable: python, arguments: arguments)
+        } else {
+            child.executableURL = python
+            child.arguments = arguments
+        }
+        child.environment = workerEnvironment(temporaryDirectory: videoScratch ?? FileManager.default.temporaryDirectory)
         let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
         child.standardInput = stdin
         child.standardOutput = stdout
@@ -102,7 +218,7 @@ final class WorkerClient: InferenceClient {
         consume(stdout.fileHandleForReading, token: token, events: true)
     }
 
-    private func consume(_ handle: FileHandle, token: UUID, events: Bool) {
+    private func consume(_ handle: FileHandle, token: UUID, events: Bool, reportExit: Bool = true) {
         DispatchQueue.global(qos: .utility).async { [weak self] in
             var pending = Data()
             while true {
@@ -116,7 +232,7 @@ final class WorkerClient: InferenceClient {
                 }
                 if pending.count > 1_048_576 { pending.removeAll() }
             }
-            if events {
+            if events && reportExit {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.session == token else { return }
                     self.finish(.failure(StudioError(self.recentError.isEmpty ? "The inference worker exited unexpectedly." : self.recentError)))

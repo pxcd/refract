@@ -112,7 +112,7 @@ private extension ExportFormat {
     }
 }
 
-enum Workspace: Hashable { case generate, enhance }
+enum Workspace: Hashable { case generate, enhance, workflows, video }
 
 @MainActor final class StudioFileSelection: ObservableObject {
     @Published var workspace: Workspace = .generate
@@ -139,6 +139,10 @@ struct StudioView: View {
     @State private var showQueue = false
     @State private var showHistory = false
     @State private var showInspector = true
+    @State private var showRepairWorkflow = true
+    @State private var repairDraft = RepairWorkflowDraft()
+    @State private var workflowDraft: PipelineWorkflow?
+    @State private var workflowRunID: UUID?
     private var workspace: Workspace { fileSelection.workspace }
     private var inputs: [URL] { fileSelection.inputs }
     @State private var generationResult: StudioResult?
@@ -155,17 +159,44 @@ struct StudioView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            canvas
-            if showInspector {
-                Rectangle()
-                    .fill(.quaternary)
-                    .frame(width: 1)
-                    .padding(.vertical, 12)
-                    .accessibilityHidden(true)
-                inspectorPane
-                    .frame(width: 320)
-                    .clipped()
+        Group {
+            if workspace == .video {
+                VideoWorkspace()
+            } else if workspace == .workflows {
+                VStack(spacing: 0) {
+                    Picker("Workflow type", selection: $showRepairWorkflow) {
+                        Text("Repair & Upscale").tag(true)
+                        Text("Generate & Enhance").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 340)
+                    .padding(10)
+                    Divider()
+                    if showRepairWorkflow {
+                        RepairWorkflowView(draft: $repairDraft)
+                    } else {
+                        WorkflowsView(draft: $workflowDraft, runID: $workflowRunID) { result in
+                            fileSelection.workspace = .generate
+                            generationResult = result
+                            studio.selectedResult = result
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 0) {
+                    canvas
+                    if showInspector {
+                        Rectangle()
+                            .fill(.quaternary)
+                            .frame(width: 1)
+                            .padding(.vertical, 12)
+                            .accessibilityHidden(true)
+                        inspectorPane
+                            .frame(width: 320)
+                            .clipped()
+                    }
+                }
             }
         }
         .frame(minWidth: 760, minHeight: 490)
@@ -177,11 +208,13 @@ struct StudioView: View {
                 Picker("Workspace", selection: $fileSelection.workspace) {
                     Text("Generate").tag(Workspace.generate)
                     Text("Enhance").tag(Workspace.enhance)
+                    Text("Workflows").tag(Workspace.workflows)
+                    Text("Video").tag(Workspace.video)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 190)
+                .pickerStyle(.segmented).labelsHidden().frame(width: 330)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                OpenModelManager(kind: workspace == .generate ? .generation : .enhancement) {
+                OpenModelManager(kind: workspace == .video ? .video : workspace == .generate ? .generation : .enhancement) {
                     Label("Models", systemImage: "square.3.layers.3d")
                 }
                     .help("Manage models")
@@ -189,9 +222,11 @@ struct StudioView: View {
                     .help("Search render history")
                 Button { showQueue = true } label: { Label("Queue", systemImage: "list.bullet.rectangle") }
                     .help("View job queue")
-                Button { showInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.right") }
-                    .help(showInspector ? "Hide inspector" : "Show inspector")
-                    .accessibilityValue(showInspector ? "Shown" : "Hidden")
+                if workspace != .workflows && workspace != .video {
+                    Button { showInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.right") }
+                        .help(showInspector ? "Hide inspector" : "Show inspector")
+                        .accessibilityValue(showInspector ? "Shown" : "Hidden")
+                }
             }
         }
         .sheet(isPresented: $showQueue) {
@@ -237,7 +272,8 @@ struct StudioView: View {
         }
         .onChange(of: studio.selectedResult) { _, result in
             guard let result else {
-                if workspace == .generate { generationResult = nil } else { enhancementResult = nil }
+                if workspace == .generate { generationResult = nil }
+                if workspace == .enhance { enhancementResult = nil }
                 return
             }
             if let job = studio.jobs.first(where: { job in job.results.contains(where: { $0.id == result.id }) }) {
@@ -350,7 +386,9 @@ struct StudioView: View {
         .buttonBorderShape(.capsule)
         .controlSize(.large)
         .keyboardShortcut(.return, modifiers: .command)
-        .disabled(studio.generation.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || studio.activeGenerationID.isEmpty)
+        .disabled(studio.generation.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                  studio.activeGenerationID.isEmpty ||
+                  (studio.generationProfile.requiresReference && studio.generation.reference == nil))
         .overlay {
             if generating {
                 TimelineView(.animation(minimumInterval: 1.0 / 30, paused: reduceMotion)) { tick in

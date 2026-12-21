@@ -180,6 +180,15 @@ actor ModelInspector {
 
     /// The caller owns the private parent and keeps this snapshot for the lifetime of its worker route.
     func inferenceSnapshot(of model: StudioModel, in parent: URL) throws -> URL {
+        if model.id == BundledBasicVSR.id {
+            let checkpoint = BundledBasicVSR.checkpoint
+            return try withSnapshotDirectory(in: parent) { directory in
+                let target = directory.appendingPathComponent(checkpoint.path)
+                try copyVerified(URL(fileURLWithPath: model.path), to: target, size: checkpoint.size,
+                                 expected: checkpoint.digest)
+                return target
+            }
+        }
         if let entry = RefractCatalog.entries.first(where: {
             $0.identity == model.id && $0.kind == model.kind && $0.variant == model.variant && $0.canDownload && $0.checkpointFile == nil
         }) {
@@ -295,6 +304,13 @@ actor ModelInspector {
     }
 
     func verify(_ model: StudioModel) throws {
+        if model.id == BundledBasicVSR.id {
+            guard model.variant == BundledBasicVSR.variant, model.kind == .video else {
+                throw ModelError("Invalid BasicVSR++ model identity.")
+            }
+            try check(BundledBasicVSR.checkpoint, at: URL(fileURLWithPath: model.path))
+            return
+        }
         let observed = try inspect(at: URL(fileURLWithPath: model.path), kind: model.kind, managed: model.managed)
         guard observed.id == model.id, observed.variant == model.variant else { throw ModelError("\(model.name) or its configuration has changed. Re-import it and submit a new job.") }
     }

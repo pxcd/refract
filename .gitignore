@@ -9,8 +9,6 @@ __pycache__/
 .env
 .env.*
 !.env.example
-.opencode/evidence/
+/.opencode/
 .worktrees/
 *.py[cod]
-.opencode/local.json
-.opencode/.worker.lock

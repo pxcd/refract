@@ -1,13 +1,22 @@
-"""Text-to-image from verified, locally stored MLX packages."""
+"""Text-to-image and instruction editing from verified local MLX packages."""
 
 from functools import partial
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from .image_input import input_image
+
+KLEIN = "flux2-klein-9b"
+QWEN_EDIT = "qwen-image-edit-2511"
 
 
 class MLXGeneration:
     operation = "generate"
     model_names = {
         "flux1-krea-dev": "krea-dev",
+        KLEIN: "black-forest-labs/FLUX.2-klein-9B",
         "qwen-image-2512": "Qwen/Qwen-Image-2512",
+        QWEN_EDIT: "Qwen/Qwen-Image-Edit-2511",
         "z-image-turbo": "z-image-turbo",
     }
     variants = tuple(model_names)
@@ -16,15 +25,18 @@ class MLXGeneration:
     def prepare(cls, path, request):
         if not path.is_dir():
             raise ValueError("MLX generation requires a complete model package folder")
-        if request.get("inputPath") or request.get("loras"):
-            raise ValueError("This Refract model route supports text-to-image only")
+        variant = request["modelVariant"]
+        editing = bool(request.get("inputPath"))
+        if request.get("loras") or (editing and variant not in (KLEIN, QWEN_EDIT)):
+            raise ValueError("Unsupported reference image or LoRA for this MLX route")
+        if variant == QWEN_EDIT and not editing:
+            raise ValueError("Qwen Image Edit 2511 requires a source image")
         width, height = request["width"], request["height"]
         if any(edge < 64 or edge % 16 for edge in (width, height)):
             raise ValueError("Enter dimensions of at least 64 pixels, in multiples of 16")
-        model_name = cls.model_names[request["modelVariant"]]
-        return model_name, partial(cls, path, request["modelVariant"])
+        return (cls.model_names[variant], editing), partial(cls, path, variant, editing)
 
-    def __init__(self, path, variant):
+    def __init__(self, path, variant, editing):
         from mlxgen import load_generation_model
         from mflux.models.common.config.config import Config
 
@@ -38,7 +50,9 @@ class MLXGeneration:
             self.model = Flux1(model_path=str(path), model_config=ModelConfig.krea_dev())
         else:
             self.model = load_generation_model(
-                model=self.model_names[variant], model_path=str(path), task="text-to-image",
+                model=self.model_names[variant], model_path=str(path),
+                task="image-to-image" if editing else "text-to-image",
+                image_count=int(editing), i2i_mode="edit" if editing else "auto",
             ).model
 
     def run(self, request, progress):
@@ -51,16 +65,25 @@ class MLXGeneration:
         options = {}
         if request["modelVariant"] != "z-image-turbo":
             options["guidance"] = request["guidance"]
-        if request["modelVariant"] == "qwen-image-2512":
+        if request["modelVariant"] in ("qwen-image-2512", QWEN_EDIT):
             options["negative_prompt"] = request.get("negativePrompt") or None
 
         unsubscribe = self.model.callbacks.subscribe_progress(report)
         try:
-            image = self.model.generate_image(
+            options.update(
                 seed=request["seed"], prompt=request["prompt"],
                 width=request["width"], height=request["height"],
-                num_inference_steps=request["steps"], **options,
+                num_inference_steps=request["steps"],
             )
+            if request.get("inputPath"):
+                with TemporaryDirectory(dir=Path(request["outputPath"]).parent) as directory:
+                    source = Path(directory) / "source.png"
+                    input_image(request["inputPath"]).save(source, icc_profile=None, exif=b"")
+                    image = self.model.generate_image(
+                        image_paths=[str(source)], canvas_policy="exact-resize", **options,
+                    )
+            else:
+                image = self.model.generate_image(**options)
         finally:
             unsubscribe()
         if not isinstance(image, Image.Image):

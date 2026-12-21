@@ -65,6 +65,15 @@ struct EnhancementOptions: Codable, Hashable {
     var softness = 0.0
 }
 
+struct PipelineWorkflow: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var name: String
+    var generationModelID: String
+    var enhancementModelID: String
+    var generation = GenerationOptions()
+    var enhancement = EnhancementOptions()
+}
+
 enum JobStatus: String, Codable, CaseIterable {
     case pending, running, completed, failed, cancelled
 }
@@ -173,6 +182,45 @@ struct JobRecipe: Codable {
     let directory: URL
     let format: ExportFormat
     let jpegQuality: Double
+    var awaitsRepairReview: Bool? = nil
+    var approvedRepairJobID: UUID? = nil
+    var video: VideoRecipe? = nil
+}
+
+enum VideoOperation: String, CaseIterable, Identifiable, Codable {
+    case restore, upscale, restoreUpscale = "restore-upscale"
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .restore: "Restore"
+        case .upscale: "Upscale"
+        case .restoreUpscale: "Restore + Upscale"
+        }
+    }
+    var restores: Bool { self != .upscale }
+    var upscales: Bool { self != .restore }
+    var variant: String { self == .upscale ? "relayvsr-bf16" : BundledBasicVSR.variant }
+    func supportsModel(_ candidate: String) -> Bool {
+        if self == .upscale { return candidate == variant || candidate == BundledMetalFX.variant }
+        return candidate == variant || ["seedvr2-3b", "swiftvr"].contains(candidate)
+    }
+    var scales: [Int] { self == .restore ? [1] : [2, 4] }
+    var defaultScale: Int {
+        switch self {
+        case .restore: 1
+        case .restoreUpscale: 2
+        case .upscale: 4
+        }
+    }
+}
+
+struct VideoRecipe: Codable {
+    let operation: VideoOperation
+    let model: StudioModel
+    let source: InputImage
+    let output: URL
+    let scale: Int
+    var upscaler: StudioModel? = nil
 }
 
 struct StudioJob: Codable, Identifiable {
@@ -188,6 +236,7 @@ struct StudioJob: Codable, Identifiable {
     var hiddenFilmstripResults: Set<UUID>?
     var hiddenHistoryResults: Set<UUID>?
     var generationGroupID: UUID?
+    var videoOutput: URL?
 
     var filmstripResults: [StudioResult] {
         results.filter { hiddenFilmstripResults?.contains($0.id) != true }
@@ -223,6 +272,8 @@ struct InferenceRequest: Codable {
     var loras: [AdapterWeight]
     var softness: Double
     var preserveReferenceSize: Bool? = nil
+    var videoUpscaleScale: Int? = nil
+    var videoAudioSource: String? = nil
 }
 
 struct AdapterWeight: Codable {

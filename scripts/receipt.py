@@ -4,9 +4,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 root = Path(__file__).resolve().parent.parent
-app = root / "build/Refract.app"
+app = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else root / "build/Refract.app"
 
 def digest(path):
     with path.open("rb") as stream:
@@ -44,4 +45,4 @@ data = {
     "command": "scripts/package.sh", "result": "success", "app": str(app),
     "appTreeSHA256": tree_identity(app, app.rglob("*")), "executableSHA256": digest(app / "Contents/MacOS/Refract"),
 }
-(root / "build/provenance.json").write_text(json.dumps(data, indent=2) + "\n")
+(app.parent / "provenance.json").write_text(json.dumps(data, indent=2) + "\n")

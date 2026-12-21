@@ -33,7 +33,8 @@ def tree_digest(root):
 
 if __name__ == "__main__":
     root = Path(sys.argv[1])
-    expected = Path(__file__).with_name("runtime-tree.sha256").read_text().strip()
+    manifest = sys.argv[2] if len(sys.argv) == 3 else "runtime-tree.sha256"
+    expected = Path(__file__).with_name(manifest).read_text().strip()
     observed = tree_digest(root)
     if expected != observed:
         sys.exit(f"Unverified runtime at {root}: expected {expected}, found {observed}. "

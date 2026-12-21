@@ -18,7 +18,7 @@ final class StudioStore: ObservableObject {
         didSet {
             guard !activeGenerationID.isEmpty, SamplingPreset(oldValue) != SamplingPreset(generation) else { return }
             if let data = try? JSONEncoder().encode(SamplingPreset(generation)) {
-                defaults.set(data, forKey: "sampling-" + activeGenerationID)
+                defaults?.set(data, forKey: "sampling-" + activeGenerationID)
             }
         }
     }
@@ -26,12 +26,18 @@ final class StudioStore: ObservableObject {
     @Published private(set) var jobs: [StudioJob] = []
     @Published var notice: String?
     @Published var selectedResult: StudioResult?
+    @Published private(set) var workflows: [PipelineWorkflow] = []
+    @Published private(set) var runtimeID = WorkerRuntime.bundledID
 
     let models: ModelStore
     private let worker: InferenceClient
-    private let defaults: UserDefaults
-    private let stateURL: URL
+    private let resolveModel: (StudioModel) async throws -> StudioModel
+    private let snapshotModel: (StudioModel, URL) async throws -> URL
+    private let defaults: UserDefaults?
+    private let stateURL: URL?
+    private let workflowsURL: URL?
     private var queueReadError: String?
+    private var workflowsReadError: String?
     private var underCriticalPressure = false
     private struct VerifiedRoute {
         let directory: URL
@@ -44,18 +50,27 @@ final class StudioStore: ObservableObject {
     private var pressure: DispatchSourceMemoryPressure?
     private var modelObservation: AnyCancellable?
 
-    init(models: ModelStore, worker: InferenceClient, directory: URL, defaults: UserDefaults = .standard) {
+    init(models: ModelStore, worker: InferenceClient, directory: URL?, defaults: UserDefaults? = .standard,
+         resolveModel: ((StudioModel) async throws -> StudioModel)? = nil,
+         snapshotModel: ((StudioModel, URL) async throws -> URL)? = nil) {
         self.models = models
         self.worker = worker
+        self.resolveModel = resolveModel ?? { try await models.resolve($0) }
+        self.snapshotModel = snapshotModel ?? { try await ModelInspector.shared.inferenceSnapshot(of: $0, in: $1) }
         self.defaults = defaults
-        stateURL = directory.appendingPathComponent("jobs.json")
-        activeGenerationID = defaults.string(forKey: "generationModel") ?? ""
-        activeEnhancementID = defaults.string(forKey: "enhancementModel") ?? ""
-        outputDirectory = defaults.url(forKey: "outputFolder") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Refract")
-        exportFormat = ExportFormat(rawValue: defaults.string(forKey: "exportType") ?? "") ?? .png
-        jpegQuality = defaults.object(forKey: "jpegQuality") as? Double ?? 0.92
-        do {
-            if FileManager.default.fileExists(atPath: stateURL.path) {
+        if let client = worker as? WorkerClient, let saved = defaults?.string(forKey: "workerRuntime") {
+            client.selectRuntime(saved)
+            runtimeID = client.runtime?.id ?? WorkerRuntime.bundledID
+        }
+        stateURL = directory?.appendingPathComponent("jobs.json")
+        workflowsURL = directory?.appendingPathComponent("workflows.json")
+        activeGenerationID = defaults?.string(forKey: "generationModel") ?? ""
+        activeEnhancementID = defaults?.string(forKey: "enhancementModel") ?? ""
+        outputDirectory = defaults?.url(forKey: "outputFolder") ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Refract")
+        exportFormat = ExportFormat(rawValue: defaults?.string(forKey: "exportType") ?? "") ?? .png
+        jpegQuality = defaults?.object(forKey: "jpegQuality") as? Double ?? 0.92
+        if let stateURL, FileManager.default.fileExists(atPath: stateURL.path) {
+            do {
                 jobs = try JSONDecoder().decode([StudioJob].self, from: Data(contentsOf: stateURL))
                 for i in jobs.indices where jobs[i].status == .running {
                     jobs[i].status = .failed
@@ -65,12 +80,20 @@ final class StudioStore: ObservableObject {
                 for i in jobs.indices where jobs[i].status == .pending && jobs[i].recipe.generator != nil && jobs[i].generationGroupID == nil {
                     jobs[i].generationGroupID = group
                 }
+            } catch {
+                queueReadError = "Could not read " + stateURL.path + ". The existing queue is preserved. " + error.localizedDescription
+                notice = queueReadError
             }
-        } catch {
-            queueReadError = "Could not read " + stateURL.path + ". The existing queue is preserved. " + error.localizedDescription
-            notice = queueReadError
         }
         restoreSamplingPreset()
+        if let workflowsURL, FileManager.default.fileExists(atPath: workflowsURL.path) {
+            do {
+                workflows = try JSONDecoder().decode([PipelineWorkflow].self, from: Data(contentsOf: workflowsURL))
+            } catch {
+                workflowsReadError = "Could not read " + workflowsURL.path + ". The existing workflows are preserved. " + error.localizedDescription
+                notice = workflowsReadError
+            }
+        }
         modelObservation = models.$models.sink { [weak self] installed in
             // The catalog publishes its new value before the property itself is set.
             self?.selectDefaults(from: installed)
@@ -93,9 +116,21 @@ final class StudioStore: ObservableObject {
         return variant.flatMap(GenerationProfile.init(rawValue:)) ?? .sdxl
     }
 
+    var runtimes: [WorkerRuntime] { (worker as? WorkerClient)?.runtimes ?? [] }
+    var canSwitchRuntime: Bool {
+        runningID == nil && !jobs.contains { $0.status == .pending || $0.status == .running }
+    }
+
+    func selectRuntime(_ id: String) {
+        guard canSwitchRuntime, let client = worker as? WorkerClient else { return }
+        client.selectRuntime(id)
+        runtimeID = client.runtime?.id ?? WorkerRuntime.bundledID
+        defaults?.set(runtimeID, forKey: "workerRuntime")
+    }
+
     private func restoreSamplingPreset() {
         let key = "sampling-" + activeGenerationID
-        let saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(SamplingPreset.self, from: $0) }
+        let saved = defaults?.data(forKey: key).flatMap { try? JSONDecoder().decode(SamplingPreset.self, from: $0) }
         (saved ?? generationProfile.defaultSampling).apply(to: &generation)
     }
 
@@ -109,38 +144,122 @@ final class StudioStore: ObservableObject {
     }
 
     func generate() {
+        do { try queueGeneration(generation, modelID: activeGenerationID) }
+        catch { notice = error.localizedDescription }
+    }
+
+    @discardableResult
+    func queueGeneration(_ draft: GenerationOptions, modelID: String) throws -> UUID {
+        guard let id = try submit(draft, generatorID: modelID, enhancerID: activeEnhancementID,
+                                  enhancement: enhancement, title: nil) else {
+            throw StudioError(notice ?? "Could not queue generation.")
+        }
+        return id
+    }
+
+    func saveWorkflow(_ workflow: PipelineWorkflow) throws {
+        let name = workflow.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw StudioError("Enter a workflow name.") }
+        var saved = workflow
+        saved.name = name
+        var updated = workflows
+        if let i = updated.firstIndex(where: { $0.id == saved.id }) {
+            updated[i] = saved
+        } else {
+            updated.append(saved)
+        }
+        try persistWorkflows(updated)
+        workflows = updated
+    }
+
+    func runWorkflow(_ workflow: PipelineWorkflow) -> UUID? {
         do {
-            var opts = generation
-            guard !opts.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw StudioError("Enter a prompt.") }
-            let generator = try selected(activeGenerationID, .generation)
-            guard let profile = GenerationProfile(rawValue: generator.variant) else {
-                throw StudioError("This generation model requires a supported runtime.")
+            var opts = workflow.generation
+            opts.autoEnhance = true
+            let name = workflow.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            return try submit(opts, generatorID: workflow.generationModelID, enhancerID: workflow.enhancementModelID,
+                              enhancement: workflow.enhancement, title: "Workflow: " + (name.isEmpty ? "Untitled" : name))
+        } catch { notice = error.localizedDescription; return nil }
+    }
+
+    func queueRepair(source: URL, prompt: String, modelID: String) -> UUID? {
+        do {
+            let model = try selected(modelID, .generation)
+            guard let profile = GenerationProfile(rawValue: model.variant), profile.supportsRepair else {
+                throw StudioError("Choose FLUX.2 Klein 9B or Qwen Image Edit 2511 for repair.")
             }
-            profile.configure(&opts)
-            let reference = try opts.reference.map(InputImage.init)
-            let referenceSize = try reference.map { try ImageFiles.dimensions(of: $0.url) }
-            if let reference, let referenceSize, opts.preserveReferenceSize == true {
-                (opts.width, opts.height) = referenceSize
-                try reference.validate()
-            } else {
-                opts.preserveReferenceSize = nil
-                let multiple = profile.dimensionMultiple
-                guard opts.width >= 64, opts.height >= 64, opts.width.isMultiple(of: multiple), opts.height.isMultiple(of: multiple) else {
-                    throw StudioError("Enter image dimensions of at least 64 pixels on each side, in multiples of \(multiple).")
-                }
+            let (width, height) = try ImageFiles.dimensions(of: source)
+            let scale = min(1, 1024 / Double(max(width, height)))
+            var options = GenerationOptions()
+            profile.defaultSampling.apply(to: &options)
+            options.prompt = prompt
+            options.reference = source
+            options.width = max(64, Int((Double(width) * scale / 16).rounded()) * 16)
+            options.height = max(64, Int((Double(height) * scale / 16).rounded()) * 16)
+            return try submit(options, generatorID: modelID, enhancerID: "", enhancement: EnhancementOptions(),
+                              title: "Repair for review", awaitsRepairReview: true)
+        } catch { notice = error.localizedDescription; return nil }
+    }
+
+    func upscaleReviewedRepair(jobID: UUID, modelID: String, scale: Double) -> UUID? {
+        do {
+            guard let repair = jobs.first(where: { $0.id == jobID }),
+                  repair.recipe.awaitsRepairReview == true, repair.status == .completed,
+                  let result = repair.results.first else {
+                throw StudioError("Wait for the repair to finish before upscaling.")
             }
-            try ImageFiles.validateDimensions(width: opts.width, height: opts.height)
-            guard (1...100).contains(opts.count), opts.steps > 0, (0...1).contains(opts.strength), opts.guidance.isFinite,
-                  opts.seed.map({ (0...Int(UInt32.max)).contains($0) }) ?? true else {
-                throw StudioError("Check the image count (1–100), steps, guidance, reference strength, and seed.")
+            let model = try selected(modelID, .enhancement)
+            guard model.variant.hasPrefix("seedvr2-") else { throw StudioError("Choose a SeedVR2 model.") }
+            let input = try InputImage(result.original)
+            let options = EnhancementOptions(scale: scale)
+            _ = try ImageFiles.outputDimensions(for: input.url, options: options)
+            return enqueue(JobRecipe(generator: nil, enhancer: model, loras: [], generation: GenerationOptions(),
+                                     enhancement: options, reference: nil, inputs: [input], seeds: [result.seed],
+                                     directory: outputDirectory, format: exportFormat, jpegQuality: jpegQuality,
+                                     approvedRepairJobID: repair.id), title: "Upscale reviewed repair")
+        } catch { notice = error.localizedDescription; return nil }
+    }
+
+    private func submit(_ draft: GenerationOptions, generatorID: String, enhancerID: String,
+                        enhancement: EnhancementOptions, title: String?, awaitsRepairReview: Bool? = nil) throws -> UUID? {
+        var opts = draft
+        guard !opts.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw StudioError("Enter a prompt.") }
+        let generator = try selected(generatorID, .generation)
+        guard let profile = GenerationProfile(rawValue: generator.variant) else {
+            throw StudioError("This generation model requires a supported runtime.")
+        }
+        profile.configure(&opts)
+        if profile.requiresReference, opts.reference == nil {
+            throw StudioError("Add a source image to edit with Qwen Image Edit 2511.")
+        }
+        let reference = try opts.reference.map(InputImage.init)
+        let referenceSize = try reference.map { try ImageFiles.dimensions(of: $0.url) }
+        if let reference, let referenceSize, opts.preserveReferenceSize == true {
+            (opts.width, opts.height) = referenceSize
+            try reference.validate()
+        } else {
+            opts.preserveReferenceSize = nil
+            let multiple = profile.dimensionMultiple
+            guard opts.width >= 64, opts.height >= 64, opts.width.isMultiple(of: multiple), opts.height.isMultiple(of: multiple) else {
+                throw StudioError("Enter image dimensions of at least 64 pixels on each side, in multiples of \(multiple).")
             }
-            let enhancer = opts.autoEnhance ? try selected(activeEnhancementID, .enhancement) : nil
-            let adapters = try opts.loras.map { try selected($0.modelID, .lora) }
-            let seeds = (0..<opts.count).map { i in opts.seed.map { ($0 + i) % (Int(UInt32.max) + 1) } ?? Int.random(in: 0...Int(UInt32.max)) }
-            enqueue(JobRecipe(generator: generator, enhancer: enhancer, loras: adapters, generation: opts, enhancement: enhancement,
-                              reference: reference, inputs: [], seeds: seeds, directory: outputDirectory, format: exportFormat, jpegQuality: jpegQuality),
-                    title: opts.count == 1 ? "Generate image" : "Generate \(opts.count) images")
-        } catch { notice = error.localizedDescription }
+        }
+        try ImageFiles.validateDimensions(width: opts.width, height: opts.height)
+        guard (1...100).contains(opts.count), opts.steps > 0, (0...1).contains(opts.strength), opts.guidance.isFinite,
+              opts.seed.map({ (0...Int(UInt32.max)).contains($0) }) ?? true else {
+            throw StudioError("Check the image count (1–100), steps, guidance, reference strength, and seed.")
+        }
+        let enhancer = opts.autoEnhance ? try selected(enhancerID, .enhancement) : nil
+        if title != nil, enhancer != nil {
+            _ = try ImageFiles.outputDimensions(width: opts.width, height: opts.height, options: enhancement)
+        }
+        let adapters = try opts.loras.map { try selected($0.modelID, .lora) }
+        let seeds = (0..<opts.count).map { i in opts.seed.map { ($0 + i) % (Int(UInt32.max) + 1) } ?? Int.random(in: 0...Int(UInt32.max)) }
+        let jobTitle = title ?? (opts.count == 1 ? "Generate image" : "Generate \(opts.count) images")
+        return enqueue(JobRecipe(generator: generator, enhancer: enhancer, loras: adapters, generation: opts, enhancement: enhancement,
+                                 reference: reference, inputs: [], seeds: seeds, directory: outputDirectory, format: exportFormat, jpegQuality: jpegQuality,
+                                 awaitsRepairReview: awaitsRepairReview),
+                       title: jobTitle)
     }
 
     func useGenerationSettings(from resultID: UUID, in jobID: UUID) throws {
@@ -173,17 +292,103 @@ final class StudioStore: ObservableObject {
     func enhance(_ urls: [URL]) {
         do {
             let model = try selected(activeEnhancementID, .enhancement)
-            let options = enhancement, directory = outputDirectory, format = exportFormat, quality = jpegQuality
+            let draft = enhancementDraft(model: model)
             Task {
-                do {
-                    let inputs = try await Task.detached(priority: .userInitiated) { try ImageFiles.expand(urls) }.value
-                    enqueue(JobRecipe(generator: nil, enhancer: model, loras: [], generation: GenerationOptions(), enhancement: options, reference: nil,
-                                      inputs: inputs, seeds: inputs.map { _ in Int.random(in: 0...Int(UInt32.max)) },
-                                      directory: directory, format: format, jpegQuality: quality),
-                            title: inputs.count == 1 ? "Enhance " + inputs[0].url.lastPathComponent : "Enhance \(inputs.count) images")
-                } catch { notice = error.localizedDescription }
+                do { try await queueEnhancement(urls, draft: draft) }
+                catch { notice = error.localizedDescription }
             }
         } catch { notice = error.localizedDescription }
+    }
+
+    func queueEnhancement(_ urls: [URL], modelID: String) async throws -> UUID {
+        try await queueEnhancement(urls, draft: enhancementDraft(model: selected(modelID, .enhancement)))
+    }
+
+    func availableVideoDestination(_ proposed: URL, operation: VideoOperation) -> URL {
+        let fm = FileManager.default
+        let directory = proposed.deletingLastPathComponent()
+        let stem = proposed.deletingPathExtension().lastPathComponent
+        let unnumbered = stem.replacingOccurrences(of: #" \([0-9]+\)$"#, with: "", options: .regularExpression)
+        let existingSuffix = VideoOperation.allCases.map { "-\($0.rawValue)" }
+            .filter { unnumbered.count > $0.count && unnumbered.lowercased().hasSuffix($0) }
+            .max { $0.count < $1.count }
+        let base = existingSuffix.map { String(unnumbered.dropLast($0.count)) } ?? stem
+        let tagged = "\(base)-\(operation.rawValue)"
+        let reserved = Set(jobs.compactMap { job -> String? in
+            guard job.status == .pending || job.status == .running else { return nil }
+            return job.recipe.video?.output.resolvingSymlinksInPath().path.lowercased()
+        })
+
+        func occupied(_ url: URL) -> Bool {
+            fm.fileExists(atPath: url.path) || (try? fm.destinationOfSymbolicLink(atPath: url.path)) != nil
+        }
+
+        var output = directory.appendingPathComponent(tagged).appendingPathExtension("mp4")
+        var number = 1
+        while occupied(output) || occupied(output.appendingPathExtension("json"))
+                || reserved.contains(output.resolvingSymlinksInPath().path.lowercased()) {
+            output = directory.appendingPathComponent("\(tagged) (\(number))").appendingPathExtension("mp4")
+            number += 1
+        }
+        return output
+    }
+
+    func queueVideo(_ source: URL, output: URL, operation: VideoOperation, modelID: String, scale: Int,
+                    upscalerID: String? = nil) throws -> UUID {
+        guard let model = models.models.first(where: { $0.id == modelID && operation.supportsModel($0.variant) }) else {
+            throw StudioError("Choose an installed \(operation.title.lowercased()) model.")
+        }
+        let selectedUpscalerID = upscalerID ?? BundledMetalFX.id
+        let upscaler = operation == .restoreUpscale ? models.models.first { candidate in
+            VideoOperation.upscale.supportsModel(candidate.variant)
+                && candidate.id == selectedUpscalerID
+        } : nil
+        if operation == .restoreUpscale && upscaler == nil { throw StudioError("Choose an available upscaler.") }
+        guard operation.scales.contains(scale),
+              output.isFileURL, output.pathExtension.lowercased() == "mp4",
+              source.standardizedFileURL != output.standardizedFileURL,
+              !FileManager.default.fileExists(atPath: output.path) else {
+            throw StudioError("Choose a new MP4 destination and a supported scale.")
+        }
+        let input = try InputImage(source)
+        guard ["mp4", "mov"].contains(source.pathExtension.lowercased()),
+              let size = input.size, size > 0, size <= 1_073_741_824 else {
+            throw StudioError("Choose an MP4 or MOV source of at most 1 GiB.")
+        }
+        let recipe = JobRecipe(generator: nil, enhancer: nil, loras: [], generation: GenerationOptions(),
+                               enhancement: EnhancementOptions(), reference: nil, inputs: [], seeds: [42],
+                               directory: output.deletingLastPathComponent(), format: .png, jpegQuality: 1,
+                               video: VideoRecipe(operation: operation, model: model, source: input, output: output,
+                                                  scale: scale, upscaler: upscaler))
+        guard let id = enqueue(recipe, title: operation.title + " " + source.lastPathComponent) else {
+            throw StudioError(notice ?? "Could not queue the video.")
+        }
+        return id
+    }
+
+    private func enhancementDraft(model: StudioModel) -> EnhancementDraft {
+        EnhancementDraft(model: model, options: enhancement, directory: outputDirectory, format: exportFormat, quality: jpegQuality)
+    }
+
+    private struct EnhancementDraft {
+        let model: StudioModel
+        let options: EnhancementOptions
+        let directory: URL
+        let format: ExportFormat
+        let quality: Double
+    }
+
+    @discardableResult
+    private func queueEnhancement(_ urls: [URL], draft: EnhancementDraft) async throws -> UUID {
+        let inputs = try await Task.detached(priority: .userInitiated) { try ImageFiles.expand(urls) }.value
+        try Task.checkCancellation()
+        let recipe = JobRecipe(generator: nil, enhancer: draft.model, loras: [], generation: GenerationOptions(),
+                               enhancement: draft.options, reference: nil, inputs: inputs,
+                               seeds: inputs.map { _ in Int.random(in: 0...Int(UInt32.max)) },
+                               directory: draft.directory, format: draft.format, jpegQuality: draft.quality)
+        let title = inputs.count == 1 ? "Enhance " + inputs[0].url.lastPathComponent : "Enhance \(inputs.count) images"
+        guard let id = enqueue(recipe, title: title) else { throw StudioError(notice ?? "Could not queue enhancement.") }
+        return id
     }
 
     private func selected(_ id: String, _ kind: ModelKind) throws -> StudioModel {
@@ -193,13 +398,15 @@ final class StudioStore: ObservableObject {
         return model
     }
 
-    private func enqueue(_ recipe: JobRecipe, title: String) {
-        if let queueReadError { notice = queueReadError; return }
+    @discardableResult
+    private func enqueue(_ recipe: JobRecipe, title: String) -> UUID? {
+        if let queueReadError { notice = queueReadError; return nil }
         var job = StudioJob(id: UUID(), title: title, recipe: recipe)
         if recipe.generator != nil { job.generationGroupID = activeGenerationGroupID ?? UUID() }
         jobs.insert(job, at: 0)
         persist()
         schedule()
+        return job.id
     }
 
     private var activeGenerationGroupID: UUID? {
@@ -245,6 +452,14 @@ final class StudioStore: ObservableObject {
         if let id = runningID { cancel(id) }
         stopWorker()
         persist()
+    }
+
+    func finishVideoCLI() async {
+        let active = runner
+        shutdown()
+        await active?.value
+        await (worker as? WorkerClient)?.waitForExit()
+        scratchSession = nil
     }
 
     func save(_ url: URL, to destination: URL, settings: SharedGenerationSettings? = nil) throws {
@@ -413,7 +628,7 @@ final class StudioStore: ObservableObject {
         do {
             var paths: [String: URL] = [:]
             for model in stage where paths[model.id] == nil {
-                paths[model.id] = try await ModelInspector.shared.inferenceSnapshot(of: model, in: root)
+                paths[model.id] = try await snapshotModel(model, root)
             }
             try Task.checkCancellation()
             verifiedRoute = VerifiedRoute(directory: root, paths: paths)
@@ -458,12 +673,22 @@ final class StudioStore: ObservableObject {
             update(job.id) { $0.status = .completed; $0.progress = 1; $0.message = "Completed" }
         } catch {
             stopWorker()
-            if !Task.isCancelled { update(job.id) { $0.status = .failed; $0.message = error.localizedDescription } }
+            if !Task.isCancelled {
+                let message = error.localizedDescription
+                update(job.id) { $0.status = .failed; $0.message = message }
+                if job.recipe.generator == nil, notice == nil {
+                    notice = message
+                }
+            }
         }
     }
 
     private func process(_ job: StudioJob) async throws {
         let recipe = job.recipe
+        if let video = recipe.video {
+            try await processVideo(video, jobID: job.id)
+            return
+        }
         let fm = FileManager.default
         let scratch = try makeScratchDirectory()
         defer { try? fm.removeItem(at: scratch) }
@@ -528,7 +753,7 @@ final class StudioStore: ObservableObject {
                     if stagePaths == nil {
                         var stageModels: [StudioModel] = []
                         for expected in [model] + adapters {
-                            stageModels.append(try await models.resolve(expected))
+                            stageModels.append(try await resolveModel(expected))
                         }
                         stagePaths = try await verifiedPaths(for: stageModels)
                         if generating, model.variant == GenerationProfile.sdxl.rawValue,
@@ -594,6 +819,94 @@ final class StudioStore: ObservableObject {
         }
     }
 
+    private func processVideo(_ video: VideoRecipe, jobID: UUID) async throws {
+        let fm = FileManager.default
+        let receiptURL = video.output.appendingPathExtension("json")
+        let hasOutput = fm.fileExists(atPath: video.output.path)
+        if hasOutput || fm.fileExists(atPath: receiptURL.path) {
+            guard let receipt = try? JSONDecoder().decode(VideoReceipt.self, from: Data(contentsOf: receiptURL)),
+                  receipt.jobID == jobID, receipt.modelID == video.model.id else {
+                throw StudioError("An unrelated file occupies the video destination.")
+            }
+            if hasOutput {
+                guard (try InputImage(video.output)).size == receipt.bytes else {
+                    throw StudioError("The previously published video has changed.")
+                }
+                update(jobID) { $0.videoOutput = video.output }
+                return
+            }
+            try fm.removeItem(at: receiptURL)
+        }
+        try video.source.validate()
+        let scratch = try makeScratchDirectory()
+        defer { try? fm.removeItem(at: scratch) }
+        let source = scratch.appendingPathComponent("source").appendingPathExtension(video.source.url.pathExtension.lowercased())
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.copyItem(at: video.source.url, to: source)
+        }.value
+        try Task.checkCancellation()
+        try video.source.validate()
+        let raw = scratch.appendingPathComponent("result.mp4")
+        func render(_ snapshot: StudioModel, restoring: Bool, input: URL, output: URL) async throws {
+            let model = try await resolveModel(snapshot)
+            let path = model.id == BundledMetalFX.id ? model.path : try await verifiedPaths(for: [model])[model.id]?.path
+            guard let path else {
+                throw StudioError("The verified video model is unavailable.")
+            }
+            try Task.checkCancellation()
+            let scale = restoring ? 1 : video.scale
+            let request = InferenceRequest(operation: restoring ? "video-restore" : "video-upscale",
+                                       modelID: model.id, modelPath: path, modelVariant: model.variant,
+                                       inputPath: input.path, outputPath: output.path, prompt: "", negativePrompt: "",
+                                       width: scale, height: scale, steps: 1, guidance: 1, seed: 42,
+                                       strength: 1, sampler: "", scheduler: "", loras: [], softness: 0,
+                                       videoUpscaleScale: restoring && video.upscaler?.variant == VideoOperation.upscale.variant ? video.scale : nil,
+                                       videoAudioSource: !restoring && video.upscaler != nil ? source.path : nil)
+            try await worker.render(request) { fraction, message in
+                let stage = video.upscaler == nil ? "" : (restoring ? "Restore · " : "Upscale · ")
+                self.update(jobID) {
+                    $0.message = stage + message
+                    if let fraction {
+                        let value = video.upscaler == nil ? fraction : (fraction + (restoring ? 0 : 1)) / 2
+                        $0.progress = max($0.progress ?? 0, value)
+                    }
+                }
+            }
+        }
+        if video.operation == .restoreUpscale {
+            guard let upscaler = video.upscaler else { throw StudioError("The queued video is missing its upscale model.") }
+            let restored = scratch.appendingPathComponent("restored.mp4")
+            try await render(video.model, restoring: true, input: source, output: restored)
+            try Task.checkCancellation()
+            stopWorker()
+            try await render(upscaler, restoring: false, input: restored, output: raw)
+        } else {
+            try await render(video.model, restoring: video.operation == .restore, input: source, output: raw)
+        }
+        try Task.checkCancellation()
+        guard let bytes = (try InputImage(raw)).size, bytes > 0, bytes <= 1_073_741_824 else {
+            throw StudioError("The rendered MP4 exceeds the supported output size.")
+        }
+        let parent = video.output.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staged = parent.appendingPathComponent(".refract-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: staged) }
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.copyItem(at: raw, to: staged)
+        }.value
+        try Task.checkCancellation()
+        let receipt = VideoReceipt(jobID: jobID, modelID: video.model.id, bytes: bytes)
+        try ImageFiles.publishStaged(staged, to: video.output, receipt: JSONEncoder.pretty.encode(receipt))
+        update(jobID) { $0.videoOutput = video.output }
+        persist()
+    }
+
+    private struct VideoReceipt: Codable {
+        let jobID: UUID
+        let modelID: String
+        let bytes: Int
+    }
+
     /// Recover the interval between publishing an output and checkpointing the queue.
     private func recover(_ output: URL, job: StudioJob, index: Int, request: InferenceRequest) throws -> Bool {
         let fm = FileManager.default
@@ -632,11 +945,20 @@ final class StudioStore: ObservableObject {
     }
 
     private func writeQueue(_ state: [StudioJob]) throws {
+        guard let stateURL else { return }
         try FileManager.default.createDirectory(at: stateURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(state).write(to: stateURL, options: .atomic)
     }
 
+    private func persistWorkflows(_ state: [PipelineWorkflow]) throws {
+        guard let workflowsURL else { return }
+        if let workflowsReadError { throw StudioError(workflowsReadError) }
+        try FileManager.default.createDirectory(at: workflowsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(state).write(to: workflowsURL, options: .atomic)
+    }
+
     private func persistPreferences() {
+        guard let defaults else { return }
         defaults.set(activeGenerationID, forKey:"generationModel")
         defaults.set(activeEnhancementID, forKey:"enhancementModel")
         defaults.set(outputDirectory, forKey:"outputFolder")
