@@ -1,0 +1,51 @@
+{
+  "originHash" : "8df423b4e77a8bea8d2a9492f1e195829aba22352c3a68198b0b536e8458dd1b",
+  "pins" : [
+    {
+      "identity" : "designscaffold",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/xocialize/DesignScaffold",
+      "state" : {
+        "revision" : "4e44017bbfb1c445aabbe85687f0a1a00ba193f2",
+        "version" : "0.26.0"
+      }
+    },
+    {
+      "identity" : "frame-stream-native",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/xocialize/frame-stream-native.git",
+      "state" : {
+        "revision" : "e71050be546102d25a502eda0aa6400422406104",
+        "version" : "0.4.0"
+      }
+    },
+    {
+      "identity" : "mlx-engine-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/xocialize/mlx-engine-swift",
+      "state" : {
+        "revision" : "81fe1dbd248903df25fc7cb745b9d7ff0b844201",
+        "version" : "0.82.1"
+      }
+    },
+    {
+      "identity" : "mlx-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/ml-explore/mlx-swift",
+      "state" : {
+        "revision" : "4838dd67987ffb10bfa75005cdf5f8766171d3e8",
+        "version" : "0.33.1"
+      }
+    },
+    {
+      "identity" : "swift-numerics",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-numerics",
+      "state" : {
+        "revision" : "0c0290ff6b24942dadb83a929ffaaa1481df04a2",
+        "version" : "1.1.1"
+      }
+    }
+  ],
+  "version" : 3
+}

@@ -27,6 +27,7 @@ final class StudioStore: ObservableObject {
     @Published var notice: String?
     @Published var selectedResult: StudioResult?
     @Published private(set) var workflows: [PipelineWorkflow] = []
+    @Published private(set) var runtimeID = WorkerRuntime.bundledID
 
     let models: ModelStore
     private let worker: InferenceClient
@@ -57,6 +58,10 @@ final class StudioStore: ObservableObject {
         self.resolveModel = resolveModel ?? { try await models.resolve($0) }
         self.snapshotModel = snapshotModel ?? { try await ModelInspector.shared.inferenceSnapshot(of: $0, in: $1) }
         self.defaults = defaults
+        if let client = worker as? WorkerClient, let saved = defaults?.string(forKey: "workerRuntime") {
+            client.selectRuntime(saved)
+            runtimeID = client.runtime?.id ?? WorkerRuntime.bundledID
+        }
         stateURL = directory?.appendingPathComponent("jobs.json")
         workflowsURL = directory?.appendingPathComponent("workflows.json")
         activeGenerationID = defaults?.string(forKey: "generationModel") ?? ""
@@ -109,6 +114,18 @@ final class StudioStore: ObservableObject {
         let variant = models.models.first { $0.id == activeGenerationID }?.variant
             ?? ModelStore.catalog.first { $0.identity == activeGenerationID }?.variant
         return variant.flatMap(GenerationProfile.init(rawValue:)) ?? .sdxl
+    }
+
+    var runtimes: [WorkerRuntime] { (worker as? WorkerClient)?.runtimes ?? [] }
+    var canSwitchRuntime: Bool {
+        runningID == nil && !jobs.contains { $0.status == .pending || $0.status == .running }
+    }
+
+    func selectRuntime(_ id: String) {
+        guard canSwitchRuntime, let client = worker as? WorkerClient else { return }
+        client.selectRuntime(id)
+        runtimeID = client.runtime?.id ?? WorkerRuntime.bundledID
+        defaults?.set(runtimeID, forKey: "workerRuntime")
     }
 
     private func restoreSamplingPreset() {
@@ -287,6 +304,34 @@ final class StudioStore: ObservableObject {
         try await queueEnhancement(urls, draft: enhancementDraft(model: selected(modelID, .enhancement)))
     }
 
+    func queueVideo(_ source: URL, output: URL, operation: VideoOperation, modelID: String, scale: Int) throws -> UUID {
+        guard let model = models.models.first(where: { $0.id == modelID && operation.supportsModel($0.variant) }) else {
+            throw StudioError("Choose an installed \(operation.title.lowercased()) model.")
+        }
+        let upscaler = operation == .restoreUpscale ? models.models.first { $0.variant == VideoOperation.upscale.variant } : nil
+        if operation == .restoreUpscale && upscaler == nil { throw StudioError("Install RelayVSR BF16 to upscale restored videos.") }
+        guard operation.scales.contains(scale),
+              output.isFileURL, output.pathExtension.lowercased() == "mp4",
+              source.standardizedFileURL != output.standardizedFileURL,
+              !FileManager.default.fileExists(atPath: output.path) else {
+            throw StudioError("Choose a new MP4 destination and a supported scale.")
+        }
+        let input = try InputImage(source)
+        guard ["mp4", "mov"].contains(source.pathExtension.lowercased()),
+              let size = input.size, size > 0, size <= 1_073_741_824 else {
+            throw StudioError("Choose an MP4 or MOV source of at most 1 GiB.")
+        }
+        let recipe = JobRecipe(generator: nil, enhancer: nil, loras: [], generation: GenerationOptions(),
+                               enhancement: EnhancementOptions(), reference: nil, inputs: [], seeds: [42],
+                               directory: output.deletingLastPathComponent(), format: .png, jpegQuality: 1,
+                               video: VideoRecipe(operation: operation, model: model, source: input, output: output,
+                                                  scale: scale, upscaler: upscaler))
+        guard let id = enqueue(recipe, title: operation.title + " " + source.lastPathComponent) else {
+            throw StudioError(notice ?? "Could not queue the video.")
+        }
+        return id
+    }
+
     private func enhancementDraft(model: StudioModel) -> EnhancementDraft {
         EnhancementDraft(model: model, options: enhancement, directory: outputDirectory, format: exportFormat, quality: jpegQuality)
     }
@@ -373,6 +418,14 @@ final class StudioStore: ObservableObject {
         if let id = runningID { cancel(id) }
         stopWorker()
         persist()
+    }
+
+    func finishVideoCLI() async {
+        let active = runner
+        shutdown()
+        await active?.value
+        await (worker as? WorkerClient)?.waitForExit()
+        scratchSession = nil
     }
 
     func save(_ url: URL, to destination: URL, settings: SharedGenerationSettings? = nil) throws {
@@ -598,6 +651,10 @@ final class StudioStore: ObservableObject {
 
     private func process(_ job: StudioJob) async throws {
         let recipe = job.recipe
+        if let video = recipe.video {
+            try await processVideo(video, jobID: job.id)
+            return
+        }
         let fm = FileManager.default
         let scratch = try makeScratchDirectory()
         defer { try? fm.removeItem(at: scratch) }
@@ -726,6 +783,93 @@ final class StudioStore: ObservableObject {
                 persist()
             }
         }
+    }
+
+    private func processVideo(_ video: VideoRecipe, jobID: UUID) async throws {
+        let fm = FileManager.default
+        let receiptURL = video.output.appendingPathExtension("json")
+        let hasOutput = fm.fileExists(atPath: video.output.path)
+        if hasOutput || fm.fileExists(atPath: receiptURL.path) {
+            guard let receipt = try? JSONDecoder().decode(VideoReceipt.self, from: Data(contentsOf: receiptURL)),
+                  receipt.jobID == jobID, receipt.modelID == video.model.id else {
+                throw StudioError("An unrelated file occupies the video destination.")
+            }
+            if hasOutput {
+                guard (try InputImage(video.output)).size == receipt.bytes else {
+                    throw StudioError("The previously published video has changed.")
+                }
+                update(jobID) { $0.videoOutput = video.output }
+                return
+            }
+            try fm.removeItem(at: receiptURL)
+        }
+        try video.source.validate()
+        let scratch = try makeScratchDirectory()
+        defer { try? fm.removeItem(at: scratch) }
+        let source = scratch.appendingPathComponent("source").appendingPathExtension(video.source.url.pathExtension.lowercased())
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.copyItem(at: video.source.url, to: source)
+        }.value
+        try Task.checkCancellation()
+        try video.source.validate()
+        let raw = scratch.appendingPathComponent("result.mp4")
+        func render(_ snapshot: StudioModel, restoring: Bool, input: URL, output: URL) async throws {
+            let model = try await resolveModel(snapshot)
+            guard let path = try await verifiedPaths(for: [model])[model.id] else {
+                throw StudioError("The verified video model is unavailable.")
+            }
+            try Task.checkCancellation()
+            let scale = restoring ? 1 : video.scale
+            let request = InferenceRequest(operation: restoring ? "video-restore" : "video-upscale",
+                                       modelID: model.id, modelPath: path.path, modelVariant: model.variant,
+                                       inputPath: input.path, outputPath: output.path, prompt: "", negativePrompt: "",
+                                       width: scale, height: scale, steps: 1, guidance: 1, seed: 42,
+                                       strength: 1, sampler: "", scheduler: "", loras: [], softness: 0,
+                                       videoUpscaleScale: restoring && video.upscaler != nil ? video.scale : nil,
+                                       videoAudioSource: !restoring && video.upscaler != nil ? source.path : nil)
+            try await worker.render(request) { fraction, message in
+                let stage = video.upscaler == nil ? "" : (restoring ? "Restore · " : "Upscale · ")
+                self.update(jobID) {
+                    $0.message = stage + message
+                    if let fraction {
+                        let value = video.upscaler == nil ? fraction : (fraction + (restoring ? 0 : 1)) / 2
+                        $0.progress = max($0.progress ?? 0, value)
+                    }
+                }
+            }
+        }
+        if video.operation == .restoreUpscale {
+            guard let upscaler = video.upscaler else { throw StudioError("The queued video is missing its upscale model.") }
+            let restored = scratch.appendingPathComponent("restored.mp4")
+            try await render(video.model, restoring: true, input: source, output: restored)
+            try Task.checkCancellation()
+            stopWorker()
+            try await render(upscaler, restoring: false, input: restored, output: raw)
+        } else {
+            try await render(video.model, restoring: video.operation == .restore, input: source, output: raw)
+        }
+        try Task.checkCancellation()
+        guard let bytes = (try InputImage(raw)).size, bytes > 0, bytes <= 1_073_741_824 else {
+            throw StudioError("The rendered MP4 exceeds the supported output size.")
+        }
+        let parent = video.output.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let staged = parent.appendingPathComponent(".refract-" + UUID().uuidString)
+        defer { try? fm.removeItem(at: staged) }
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.copyItem(at: raw, to: staged)
+        }.value
+        try Task.checkCancellation()
+        let receipt = VideoReceipt(jobID: jobID, modelID: video.model.id, bytes: bytes)
+        try ImageFiles.publishStaged(staged, to: video.output, receipt: JSONEncoder.pretty.encode(receipt))
+        update(jobID) { $0.videoOutput = video.output }
+        persist()
+    }
+
+    private struct VideoReceipt: Codable {
+        let jobID: UUID
+        let modelID: String
+        let bytes: Int
     }
 
     /// Recover the interval between publishing an output and checkpointing the queue.

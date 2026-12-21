@@ -112,7 +112,7 @@ private extension ExportFormat {
     }
 }
 
-enum Workspace: Hashable { case generate, enhance, workflows }
+enum Workspace: Hashable { case generate, enhance, workflows, video }
 
 @MainActor final class StudioFileSelection: ObservableObject {
     @Published var workspace: Workspace = .generate
@@ -160,7 +160,9 @@ struct StudioView: View {
 
     var body: some View {
         Group {
-            if workspace == .workflows {
+            if workspace == .video {
+                VideoWorkspace()
+            } else if workspace == .workflows {
                 VStack(spacing: 0) {
                     Picker("Workflow type", selection: $showRepairWorkflow) {
                         Text("Repair & Upscale").tag(true)
@@ -207,11 +209,12 @@ struct StudioView: View {
                     Text("Generate").tag(Workspace.generate)
                     Text("Enhance").tag(Workspace.enhance)
                     Text("Workflows").tag(Workspace.workflows)
+                    Text("Video").tag(Workspace.video)
                 }
-                .pickerStyle(.segmented).labelsHidden().frame(width: 270)
+                .pickerStyle(.segmented).labelsHidden().frame(width: 330)
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                OpenModelManager(kind: workspace == .generate ? .generation : .enhancement) {
+                OpenModelManager(kind: workspace == .video ? .video : workspace == .generate ? .generation : .enhancement) {
                     Label("Models", systemImage: "square.3.layers.3d")
                 }
                     .help("Manage models")
@@ -219,7 +222,7 @@ struct StudioView: View {
                     .help("Search render history")
                 Button { showQueue = true } label: { Label("Queue", systemImage: "list.bullet.rectangle") }
                     .help("View job queue")
-                if workspace != .workflows {
+                if workspace != .workflows && workspace != .video {
                     Button { showInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.right") }
                         .help(showInspector ? "Hide inspector" : "Show inspector")
                         .accessibilityValue(showInspector ? "Shown" : "Hidden")

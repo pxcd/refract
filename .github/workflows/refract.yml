@@ -23,6 +23,10 @@ jobs:
         run: swift test --disable-sandbox --skip OfflineBatchTests
       - name: Build release configuration
         run: swift build --disable-sandbox -c release --arch arm64
+      - name: Build native video helper
+        run: |
+          xcrun --no-cache metal -v || xcodebuild -downloadComponent MetalToolchain
+          bash scripts/build-relayvsr.sh "$PWD/build/ci-relayvsr"
 
   release:
     name: Package and save private draft
@@ -59,6 +63,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
         run: |
+          xcrun --no-cache metal -v || xcodebuild -downloadComponent MetalToolchain
           scripts/runtime.sh
           scripts/package.sh
           codesign --verify --deep --strict build/Refract.app
@@ -77,5 +82,5 @@ jobs:
           jq -e '{revision, sourceSHA256, result, appTreeSHA256, executableSHA256}' \
             build/provenance.json > build/release/provenance.json
           gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" --title "Refract ${RELEASE_TAG#v}" \
-            --notes "Personal build for Apple Silicon Macs running macOS 27 or later. The app is ad-hoc signed and bundles its Python runtime. Model weights are managed separately in the app." \
+            --notes "Personal build for Apple Silicon Macs running macOS 27 or later. The app is ad-hoc signed and bundles its runtimes and the BasicVSR++ restoration checkpoint. Other model weights are managed separately in the app." \
             "build/Refract-${RELEASE_TAG}-arm64.zip" build/SHA256SUMS.txt "build/release/provenance.json"

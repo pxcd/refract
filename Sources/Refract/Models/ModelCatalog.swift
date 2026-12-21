@@ -1,7 +1,7 @@
 import Foundation
 
 enum ModelKind: String, Codable, CaseIterable, Sendable {
-    case generation, enhancement, lora
+    case generation, enhancement, lora, video
 }
 
 struct StudioModel: Codable, Identifiable, Hashable, Sendable {
@@ -15,6 +15,25 @@ struct StudioModel: Codable, Identifiable, Hashable, Sendable {
     let license: String
     let bytes: Int64
     let managed: Bool
+}
+
+enum BundledBasicVSR {
+    static let id = "builtin:basicvsrpp-decompress-track1"
+    static let variant = "basicvsrpp-track1"
+    static let name = "BasicVSR++ 1×"
+    static let checkpoint = CatalogModel.File("basicvsrpp-track1.safetensors", 176366192,
+        "51d323af421a817acf21d46b84cd9dfef29b31e73c55b0007c2d917563c1a63c")
+
+    static func model(in resources: URL?) -> StudioModel? {
+        guard let resources else { return nil }
+        let runtime = resources.appendingPathComponent("BasicVSR")
+        let weights = runtime.appendingPathComponent(checkpoint.path)
+        guard FileManager.default.isExecutableFile(atPath: runtime.appendingPathComponent("bin/python3.15").path),
+              FileManager.default.isReadableFile(atPath: weights.path) else { return nil }
+        return StudioModel(id: id, name: name, kind: .video, path: weights.path, variant: variant,
+                           configPath: nil, precision: "MLX", license: "Apache-2.0",
+                           bytes: checkpoint.size, managed: true)
+    }
 }
 
 struct CatalogModel: Identifiable, Sendable {
@@ -178,7 +197,21 @@ enum RefractCatalog {
             .init("realesrgan_s4_swinir_100k.pth", 90208287, "577b8f84815d324e5ee17ef3c85d8bc9b7ebd05b20a6d61a5452b66e7e24dcaf"),
             .init("sd2.1-base-zsnr-laionaes5.ckpt", 5160249169, "30bdda1968c2dae28ff23b2b44b0f2a87058d76eea5fc4eadfa3448e40e85cf9")
         ]),
-        .init(id: "seedvr2-3b-q8", name: "SeedVR2 3B", kind: .enhancement, variant: "seedvr2-3b", precision: "MLX Q8 / BF16", license: "Apache-2.0", detail: "General-purpose photographic restoration and upscaling. Start here for smaller memory use.", repository: "AbstractFramework/seedvr2-3b-8bit", revision: "6e6b162d1e96c873ad93645508bbc4636814c0c7", files: [
+        .init(id: "swiftvr", name: "SwiftVR", kind: .video, variant: "swiftvr", precision: "MLX BF16", license: "SwiftVR Research License", detail: "Single-step temporal restoration at source size. Licensed for personal noncommercial research and limited internal evaluation.", repository: "H-oliday/SwiftVR", revision: "3da78816a67be191ec1cf9c076c423edfffafa66", files: [
+            .init("LICENSE", 5405, "64558f908e7e5d86110b13ceb468a6e881e52095"),
+            .init("prompt_embedding.safetensors", 4202976, "cc4cf7b9aa9def4026bb5952b8aaec846ffc83eee43cafff0d3796b7e9fdf922"),
+            .init("reae.safetensors", 163797568, "c915205d1833677b6887e2fdf675499d3fc781af0c644c99330f7d22fd855514"),
+            .init("transformer/config.json", 495, "8180887e8ed86e4fd842824fb15fcabf43d19512"),
+            .init("transformer/diffusion_pytorch_model.safetensors", 19999235584, "f7ade5b8f7f4ff8b4e26a581772ebe5bcfb6a619ece2dd3483c5395c2d7e1a31")
+        ]),
+        .init(id: "relayvsr-bf16", name: "RelayVSR BF16", kind: .video, variant: "relayvsr-bf16", precision: "MLX BF16", license: "Apache-2.0", detail: "Temporal 4× video upscaling.", repository: "mlx-community/RelayVSR-bf16", revision: "346abf743036873e6611b4a64c39af626b9a6ca0", files: [
+            .init("LICENSE", 11358, "d645695673349e3947e8e5ae42332d0ac3164cd7"),
+            .init("config.json", 2551, "585c58b73b5482c357c75f698f3a9f43d63f872d"),
+            .init("decoder_fp32.safetensors", 127758984, "3c7db6ff198d3d0984fc12d983c62651ff4bccd778e123429bc3ed6900f5cb1f"),
+            .init("generator_bf16.safetensors", 10062203720, "2a89312ac42833d5177d256d983f55a249ac90c7113a74e43d6afa5e17fbbeca"),
+            .init("prompt_bf16.safetensors", 4194400, "09740e596bbe65a819f2df8a1b6786c50601c4f1861fee6c17dabf435ad242a2")
+        ]),
+        .init(id: "seedvr2-3b-q8", name: "SeedVR2 3B", kind: .enhancement, variant: "seedvr2-3b", precision: "MLX Q8 / BF16", license: "Apache-2.0", detail: "Photographic restoration and source-size video restoration.", repository: "AbstractFramework/seedvr2-3b-8bit", revision: "6e6b162d1e96c873ad93645508bbc4636814c0c7", files: [
             .init("transformer/0.safetensors", 2142146507, "a68bb0bf17470d417678b16dd51ec8a6410b7c533886aefeda47aedfe0235145"),
             .init("transformer/1.safetensors", 2075381973, "85eae079a8138a63062cb05e03c5d45831aeeabb6332f23a1cc07691cc24f75f"),
             .init("transformer/model.safetensors.index.json", 73103, "3946dc5ea76176289a110b38637025b8fe007288"),

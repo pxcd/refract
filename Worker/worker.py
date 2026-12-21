@@ -35,10 +35,24 @@ class Worker:
             mx.clear_cache()
 
     def run(self, request, emit):
+        operation = request["operation"]
+        if operation == "video-restore":
+            from refract_models.video import restore_video
+
+            self.clear()
+            restore_video(request, lambda message, fraction: emit("progress", message=message, fraction=fraction))
+            emit("done", path=request["outputPath"])
+            return
+        if operation in ("video-upscale-preflight", "video-upscale-verify"):
+            from refract_models.video import check_upscale
+
+            check_upscale(request, output=operation == "video-upscale-verify")
+            emit("done", path=request["outputPath"])
+            return
+
         from PIL import ImageCms
 
         validate_dimensions(request["width"], request["height"])
-        operation = request["operation"]
         if operation not in ("generate", "enhance"):
             raise ValueError(f"Unknown operation: {operation}")
         output = Path(request["outputPath"])

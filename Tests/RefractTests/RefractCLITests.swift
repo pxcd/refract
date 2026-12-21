@@ -19,6 +19,21 @@ final class RefractCLITests: XCTestCase {
         XCTAssertTrue(result.error.contains("Pass at least one image or folder."))
     }
 
+    func testUnsupportedVideoScaleFailsBeforeOpeningCatalog() throws {
+        let result = try runCLI(["video", "--operation", "restore", "--scale", "4",
+                                 "--input", "source.mp4", "--output", "result.mp4"])
+        XCTAssertEqual(result.status, 2)
+        XCTAssertTrue(result.output.isEmpty)
+        XCTAssertTrue(result.error.contains("Use scale 1 for restore only or 2 or 4 for workflows with upscaling."))
+    }
+
+    func testUpscaleStillRequiresAnExplicitModel() throws {
+        let result = try runCLI(["video", "--operation", "upscale",
+                                 "--input", "source.mp4", "--output", "result.mp4"])
+        XCTAssertEqual(result.status, 2)
+        XCTAssertTrue(result.error.contains("Pass --model."))
+    }
+
     private func runCLI(_ arguments: [String]) throws -> (status: Int32, output: Data, error: String) {
         let executable = Bundle(for: Self.self).bundleURL.deletingLastPathComponent().appendingPathComponent("Refract")
         let process = Process()

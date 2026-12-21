@@ -184,6 +184,40 @@ struct JobRecipe: Codable {
     let jpegQuality: Double
     var awaitsRepairReview: Bool? = nil
     var approvedRepairJobID: UUID? = nil
+    var video: VideoRecipe? = nil
+}
+
+enum VideoOperation: String, CaseIterable, Identifiable, Codable {
+    case restore, upscale, restoreUpscale = "restore-upscale"
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .restore: "Restore only"
+        case .upscale: "Upscale"
+        case .restoreUpscale: "Restore and upscale"
+        }
+    }
+    var variant: String { self == .upscale ? "relayvsr-bf16" : BundledBasicVSR.variant }
+    func supportsModel(_ candidate: String) -> Bool {
+        candidate == variant || (self != .upscale && ["seedvr2-3b", "swiftvr"].contains(candidate))
+    }
+    var scales: [Int] { self == .restore ? [1] : [2, 4] }
+    var defaultScale: Int {
+        switch self {
+        case .restore: 1
+        case .restoreUpscale: 2
+        case .upscale: 4
+        }
+    }
+}
+
+struct VideoRecipe: Codable {
+    let operation: VideoOperation
+    let model: StudioModel
+    let source: InputImage
+    let output: URL
+    let scale: Int
+    var upscaler: StudioModel? = nil
 }
 
 struct StudioJob: Codable, Identifiable {
@@ -199,6 +233,7 @@ struct StudioJob: Codable, Identifiable {
     var hiddenFilmstripResults: Set<UUID>?
     var hiddenHistoryResults: Set<UUID>?
     var generationGroupID: UUID?
+    var videoOutput: URL?
 
     var filmstripResults: [StudioResult] {
         results.filter { hiddenFilmstripResults?.contains($0.id) != true }
@@ -234,6 +269,8 @@ struct InferenceRequest: Codable {
     var loras: [AdapterWeight]
     var softness: Double
     var preserveReferenceSize: Bool? = nil
+    var videoUpscaleScale: Int? = nil
+    var videoAudioSource: String? = nil
 }
 
 struct AdapterWeight: Codable {

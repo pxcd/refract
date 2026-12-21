@@ -17,6 +17,7 @@ final class ModelStore: ObservableObject {
     }
     private let trash: (URL) throws -> URL?
     private let index: URL
+    private let bundledVideoModel: StudioModel?
     private var dismissedPaths: Set<String>
     private let fm = FileManager.default
     private struct Transfer {
@@ -29,7 +30,7 @@ final class ModelStore: ObservableObject {
     private static let marker = ".refract-managed-model"
 
     /// An explicit directory is isolated from the user's catalog and automatic discovery.
-    init(directory: URL? = nil, trash: ((URL) throws -> URL?)? = nil) {
+    init(directory: URL? = nil, resources: URL? = Bundle.main.resourceURL, trash: ((URL) throws -> URL?)? = nil) {
         self.trash = trash ?? { url in
             var result: NSURL?
             try FileManager.default.trashItem(at: url, resultingItemURL: &result)
@@ -45,7 +46,9 @@ final class ModelStore: ObservableObject {
             state = defaults
             readError = "Cannot read the model catalog at \(index.path). Restore the file before making changes: \(error.localizedDescription)"
         }
-        models = state.models
+        let bundledVideoModel = BundledBasicVSR.model(in: resources)
+        self.bundledVideoModel = bundledVideoModel
+        models = [bundledVideoModel].compactMap { $0 } + state.models.filter { $0.id != BundledBasicVSR.id }
         modelDirectory = state.modelDirectory
         dismissedPaths = state.dismissedPaths
         notice = readError
@@ -67,7 +70,8 @@ final class ModelStore: ObservableObject {
         }
         try change(&state)
         try JSONEncoder().encode(state).write(to: directory.url.appendingPathComponent(index.lastPathComponent), options: .atomic)
-        models = state.models
+        models = state.models.filter { $0.id != BundledBasicVSR.id }
+        if let bundledVideoModel { models.insert(bundledVideoModel, at: 0) }
         modelDirectory = state.modelDirectory
         dismissedPaths = state.dismissedPaths
         readError = nil
@@ -123,6 +127,9 @@ final class ModelStore: ObservableObject {
 
     /// A relink is accepted only when the newly registered file matches the snapshot identity.
     func resolve(_ snapshot: StudioModel) async throws -> StudioModel {
+        if snapshot.id == BundledBasicVSR.id && bundledVideoModel == nil {
+            throw ModelError("The bundled BasicVSR++ model is unavailable. Open the packaged Refract app.")
+        }
         let current = models.first { $0.id == snapshot.id && $0.kind == snapshot.kind } ?? snapshot
         try await verify(current)
         return current

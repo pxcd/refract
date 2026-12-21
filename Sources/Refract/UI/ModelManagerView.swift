@@ -33,6 +33,7 @@ private extension ModelKind {
         case .generation: "Generation"
         case .enhancement: "Enhancement"
         case .lora: "LoRAs"
+        case .video: "Video"
         }
     }
 
@@ -41,6 +42,7 @@ private extension ModelKind {
         case .generation: "sparkles"
         case .enhancement: "wand.and.stars"
         case .lora: "slider.horizontal.3"
+        case .video: "film"
         }
     }
 }
@@ -241,7 +243,7 @@ struct ModelManagerView: View {
             .fixedSize(horizontal: false, vertical: true)
             Spacer()
             if let model = item.model {
-                Text(model.managed ? "Installed" : "Linked")
+                Text(model.id == BundledBasicVSR.id ? "Bundled" : (model.managed ? "Installed" : "Linked"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize()
@@ -319,7 +321,7 @@ struct ModelManagerView: View {
             if let model = item.model {
                 metadata(model.precision, bytes: model.bytes, license: item.entry?.license ?? model.license)
                 memoryDetails(kind: model.kind, variant: model.variant)
-                if model.kind != .lora {
+                if model.kind == .generation || model.kind == .enhancement {
                     Button("Use Model") {
                         if model.kind == .generation { studio.activeGenerationID = model.id }
                         else { studio.activeEnhancementID = model.id }

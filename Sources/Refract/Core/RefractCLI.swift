@@ -7,9 +7,11 @@ enum RefractCLI {
     Usage: Refract --cli models [--catalog-dir DIR]
            Refract --cli enhance --model ID --output DIR [--scale N] [--softness N] [--] IMAGE_OR_FOLDER ...
            Refract --cli generate --model ID --output DIR --prompt TEXT [--width N] [--height N] [--count N] [--seed N] [--steps N]
+           Refract --cli video --operation restore|restore-upscale|upscale [--model ID] --input VIDEO --output RESULT.mp4 [--scale 1|2|4]
 
     All commands accept --catalog-dir DIR to read a different Refract model index.
     Enhancement defaults to 1× and softness 0. Generation defaults to 832×1216, one output, and model-specific sampling.
+    Video restoration defaults to BasicVSR++ 1×. Upscale alone requires --model.
     """
 
     static func run(_ arguments: [String]) async -> Int32 {
@@ -54,6 +56,9 @@ enum RefractCLI {
             return 0
         }
 
+        if options.command == .video {
+            return try await executeVideo(options, modelID: options.values["--model"] ?? BundledBasicVSR.id, models: models)
+        }
         let modelID = try options.required("--model")
         let kind: ModelKind = options.command == .enhance ? .enhancement : .generation
         guard let model = models.models.first(where: { $0.id == modelID && $0.kind == kind }) else {
@@ -66,7 +71,7 @@ enum RefractCLI {
 
         let id: UUID
         switch options.command {
-        case .models:
+        case .models, .video:
             return 0
         case .enhance:
             let scale: Double = try options.number("--scale") ?? 1
@@ -105,6 +110,53 @@ enum RefractCLI {
             return 0
         }
         throw StudioError("Refract lost the queued job.")
+    }
+
+    private static func executeVideo(_ options: Options, modelID: String, models: ModelStore) async throws -> Int32 {
+        guard let operation = VideoOperation(rawValue: try options.required("--operation")) else {
+            throw StudioError("Use --operation restore, restore-upscale, or upscale.")
+        }
+        let input = URL(fileURLWithPath: try options.required("--input")).standardizedFileURL
+        let output = URL(fileURLWithPath: try options.required("--output")).standardizedFileURL
+        let scale: Int = try options.number("--scale") ?? operation.defaultScale
+        let studio = StudioStore(models: models, worker: WorkerClient(), directory: nil, defaults: nil)
+        defer { studio.shutdown() }
+        let id = try studio.queueVideo(input, output: output, operation: operation, modelID: modelID, scale: scale)
+        var previous: VideoEvent?
+        do {
+            while let job = studio.jobs.first(where: { $0.id == id }) {
+                let terminal = job.status != .pending && job.status != .running
+                let event = VideoEvent(type: terminal ? "result" : "progress", jobID: id, status: job.status,
+                                       progress: job.progress, message: job.message, elapsedSeconds: job.elapsed,
+                                       output: job.videoOutput?.path)
+                if event != previous { try writeJSON(event); previous = event }
+                if terminal {
+                    await studio.finishVideoCLI()
+                    return job.status == .completed ? 0 : 1
+                }
+                try Task.checkCancellation()
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        } catch is CancellationError {
+            studio.cancel(id)
+            await studio.finishVideoCLI()
+            if let job = studio.jobs.first(where: { $0.id == id }) {
+                try writeJSON(VideoEvent(type: "result", jobID: id, status: job.status, progress: job.progress,
+                                         message: job.message, elapsedSeconds: job.elapsed, output: job.videoOutput?.path))
+            }
+            return 130
+        }
+        throw StudioError("Refract lost the queued video job.")
+    }
+
+    private struct VideoEvent: Encodable, Equatable {
+        let type: String
+        let jobID: UUID
+        let status: JobStatus
+        let progress: Double?
+        let message: String
+        let elapsedSeconds: TimeInterval
+        let output: String?
     }
 
     private struct ModelInfo: Encodable {
@@ -156,13 +208,14 @@ enum RefractCLI {
     }
 
     private enum Command: String {
-        case models, enhance, generate
+        case models, enhance, generate, video
 
         var flags: Set<String> {
             switch self {
             case .models: return ["--catalog-dir"]
             case .enhance: return ["--catalog-dir", "--model", "--output", "--scale", "--softness"]
             case .generate: return ["--catalog-dir", "--model", "--output", "--prompt", "--width", "--height", "--count", "--seed", "--steps"]
+            case .video: return ["--catalog-dir", "--model", "--input", "--output", "--operation", "--scale"]
             }
         }
     }
@@ -175,7 +228,7 @@ enum RefractCLI {
         init(_ arguments: [String]) throws {
             var args = arguments.makeIterator()
             guard let name = args.next(), let command = Command(rawValue: name) else {
-                throw StudioError("Choose models, enhance, or generate.")
+                throw StudioError("Choose models, enhance, generate, or video.")
             }
             self.command = command
             while let argument = args.next() {
@@ -195,11 +248,22 @@ enum RefractCLI {
                 values[argument] = value
             }
             if command != .models {
-                _ = try required("--model")
                 _ = try required("--output")
             }
+            if command == .enhance || command == .generate { _ = try required("--model") }
             if command == .enhance && inputs.isEmpty { throw StudioError("Pass at least one image or folder.") }
             if command == .generate { _ = try required("--prompt") }
+            if command == .video {
+                _ = try required("--input")
+                guard let operation = VideoOperation(rawValue: try required("--operation")) else {
+                    throw StudioError("Use --operation restore, restore-upscale, or upscale.")
+                }
+                if operation == .upscale { _ = try required("--model") }
+                let scale: Int? = try number("--scale")
+                if let scale, !operation.scales.contains(scale) {
+                    throw StudioError("Use scale 1 for restore only or 2 or 4 for workflows with upscaling.")
+                }
+            }
         }
 
         func required(_ name: String) throws -> String {

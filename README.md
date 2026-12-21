@@ -1,6 +1,6 @@
 # Refract
 
-A local image studio for Apple Silicon Macs running macOS 27 or later. Generate supports SDXL single-file checkpoints and weighted LoRAs, plus FLUX.1 Krea Dev, Qwen Image 2512, and Z-Image Turbo on MLX. Enhance restores and upscales stills with SeedVR2. Both workspaces share a serial queue and an aligned before-and-after viewer.
+A local media studio for Apple Silicon Macs running macOS 27 or later. Generate supports SDXL single-file checkpoints and weighted LoRAs, plus FLUX.1 Krea Dev, Qwen Image 2512, and Z-Image Turbo on MLX. Enhance restores and upscales stills with SeedVR2. Video restores clips with BasicVSR++, SeedVR2, or SwiftVR and upscales them with RelayVSR. The workspaces share a serial queue.
 
 ## Source and personal use
 
@@ -8,7 +8,7 @@ You may clone, build, and run Refract for personal use under the [Refract Person
 
 ## Build
 
-Use Xcode’s Swift toolchain on an Apple Silicon Mac. From the repository root:
+Use Xcode’s Swift and Metal Toolchain components on an Apple Silicon Mac. Run these commands from the repository root.
 
 ```sh
 scripts/runtime.sh
@@ -18,6 +18,8 @@ open build/Refract.app
 ```
 
 Runtime preparation checks the SHA-256 of the CPython archive and every pinned wheel. Packaging independently verifies the assembled runtime against the locked file tree. If an older local runtime fails verification, run `scripts/runtime.sh --rebuild`. The packaged app carries its own runtime and runs inference offline. Model downloads are explicit network operations. The package script ad-hoc signs the personal build and writes its source and artifact identity to `build/provenance.json`.
+
+**Settings → Runtime version** lists stable MLX-Gen runtimes included in the signed build. The default is 0.40.2. To include the verified 0.40.1 image-runtime rollback, set `REFRACT_ROLLBACK_RUNTIME` to the existing 0.40.1 runtime directory when running `scripts/package.sh`. Refract applies a selection when its queue is idle. SeedVR2 and SwiftVR video restoration use 0.40.2. BasicVSR++ uses the bundled KinoVSR runtime. The CLI uses the bundled defaults.
 
 ## Models
 
@@ -57,9 +59,21 @@ refract="$PWD/build/Refract.app/Contents/MacOS/Refract"
 "$refract" --cli enhance --model "$enhancer_id" --scale 1 --output ./restored -- ./scans
 "$refract" --cli generate --model "$generator_id" --output ./renders \
   --prompt 'A red enamel coffee pot on an oak table' --seed 42 --count 2
+"$refract" --cli video --operation restore --model "$seedvr2_id" \
+  --input ./source.mp4 --output ./restored.mp4
+"$refract" --cli video --operation restore-upscale --model "$seedvr2_id" --scale 2 \
+  --input ./source.mp4 --output ./restored-2x.mp4
+"$refract" --cli video --operation upscale --model "$relayvsr_id" --scale 4 \
+  --input ./source.mp4 --output ./upscaled.mp4
 ```
 
-These commands run without a window using the bundled worker and a read-only view of the local model catalog. Pass `--catalog-dir` to read a separate `model-index.json`. Each job runs until completion and writes PNGs and their normal recovery receipts to `--output`. It returns a JSON summary with output paths, seeds, elapsed seconds, and job status on stdout. Failures exit nonzero and send diagnostics to stderr. A failed job may report files completed before the failure. CLI jobs run separately from the desktop queue and history. Run jobs sequentially when they share the same GPU. Use `--cli --help` for options.
+These commands run without a window using the bundled worker and a read-only view of the local model catalog. Pass `--catalog-dir` to read a separate `model-index.json`. Image jobs write PNGs and their recovery receipts to the output directory and return a JSON summary. Video jobs take an explicit MP4 output filename and emit JSON Lines with progress and a final result. A cancelled video command exits 130. CLI jobs run separately from the desktop queue and history. Run jobs sequentially when they share the same GPU. Use `--cli --help` for options.
+
+## Video
+
+Open **Video**, select or drop an MP4 or MOV, and choose **Restore only** or **Restore and upscale**. Both default to BasicVSR++ 1× with the bundled NTIRE compressed-video `decompress_track1` checkpoint. Choose SeedVR2 3B or SwiftVR in **Restore model** to use a separately installed alternative. The combined job runs RelayVSR BF16 at 2× or 4× after restoration and exports one MP4. Choose a new destination, then queue the job. Select a finished job to switch between original and processed playback or reveal the export in Finder. For a combined CLI job, install RelayVSR. Omit `--model` to use BasicVSR++, or pass a restoration model ID to override it.
+
+The video routes accept progressive SDR video with constant frame timing, one video track, and up to one AAC audio track. Restore only preserves the source pixel aspect ratio. RelayVSR upscaling requires a 1:1 pixel aspect ratio. Imports are capped at 120 seconds, 60 fps, and 1 GiB. SeedVR2 uses dimensions divisible by 16 and checks the available memory before loading the model. RelayVSR fits the output inside 1920×1080 or its portrait equivalent. Refract verifies frame count, timing, dimensions, and audio span before publishing. See [Video qualification](docs/video-qualification.md) for measured results and the codec and model terms.
 
 ## Runtime and licenses
 
